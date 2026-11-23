@@ -43,6 +43,7 @@ import {
 } from './admin.js';
 import { ADMIN_PAGE } from './admin-page.js';
 import { recordVisit, queryVisits, cleanupVisits } from './visits.js';
+import { ingestLife, queryLifeDay, requireToken } from './life.js';
 
 // 每 3 小时那条 cron 用来发状态报告；其余（每 5 分钟那条）用来跑定时文章。
 const REPORT_CRON = '0 */3 * * *';
@@ -491,6 +492,62 @@ export default {
         return json(st, 200, { 'cache-control': 'no-store' });
       } catch (e) {
         return json({ ok: false, error: String(e && e.message) }, 500, { 'cache-control': 'no-store' });
+      }
+    }
+
+    // ------------------------------------------------------------------
+    //  生活数据（手表健康数据）
+    //
+    //  这两条端点是给手表上的自写应用和站主自己用的，不是公开接口：
+    //    POST /api/life/ingest   header: X-Ingest-Token
+    //    GET  /api/life/day?date=YYYY-MM-DD   header: X-Ingest-Token
+    //
+    //  为什么 header 而不是 query：query 会进 Cloudflare 访问日志和 Referer，
+    //  而这个 token 能写数据，不该出现在日志里。
+    //
+    //  为什么要单独一个 token：手表是长期部署在身上的设备，
+    //  它的凭证泄露概率比站主自己的高。给它单独的 token，
+    //  出事只需要换这一个，不影响后台和邮件测试。
+    // ------------------------------------------------------------------
+    if (p === '/api/life/ingest' || p === '/api/life/ingest/') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders() });
+      }
+      if (request.method !== 'POST') {
+        return json({ error: 'method not allowed', hint: '用 POST 上报' }, 405);
+      }
+
+      const deny = requireToken(request, env);
+      if (deny) return deny;
+
+      let body = null;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return json({ ok: false, error: '请求体不是合法 JSON' }, 400);
+      }
+
+      try {
+        const r = await ingestLife(env, body || {});
+        return json(r, r.ok ? (r.status || 200) : (r.status || 400));
+      } catch (e) {
+        return json({ ok: false, error: '写入失败：' + String(e && e.message) }, 500);
+      }
+    }
+
+    if (p === '/api/life/day' || p === '/api/life/day/') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders() });
+      }
+
+      const deny = requireToken(request, env);
+      if (deny) return deny;
+
+      try {
+        const r = await queryLifeDay(env, url.searchParams.get('date'));
+        return json(r, r.ok ? 200 : (r.status || 400));
+      } catch (e) {
+        return json({ ok: false, error: '读取失败：' + String(e && e.message) }, 500);
       }
     }
 
