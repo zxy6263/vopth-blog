@@ -83,9 +83,20 @@ function safeEqual(a, b) {
 
 /**
  * 校验 token。返回 null 表示通过，否则返回一个 Response。
+ *
+ * ⚠️ 两侧都 trim。
+ * 为什么：`wrangler secret put` 只认 stdin，而在 Windows 上用
+ * `"值" | npx wrangler secret put NAME` 会把 `\r\n` 一起写进去 ——
+ * secret 里就多了两个不可见字符，客户端怎么发都不匹配，
+ * 而报错信息是「token 不符」，看起来像客户端错了。这个坑排查过一次。
+ *
+ * 失败时把长度打进日志（不打值）—— 长度不同基本就是空白/拼写问题，
+ * 长度相同才是值本身不对。这比只报「不符」好定位得多。
  */
 export function requireToken(request, env) {
-  if (!env.LIFE_INGEST_TOKEN) {
+  const expected = String(env.LIFE_INGEST_TOKEN || '').trim();
+
+  if (!expected) {
     return new Response(
       JSON.stringify({
         ok: false,
@@ -95,8 +106,14 @@ export function requireToken(request, env) {
       { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
     );
   }
-  const got = request.headers.get('X-Ingest-Token') || '';
-  if (!safeEqual(got, env.LIFE_INGEST_TOKEN)) {
+
+  const got = String(request.headers.get('X-Ingest-Token') || '').trim();
+
+  if (!safeEqual(got, expected)) {
+    console.log(
+      '[life] token 不符 gotLen=' + got.length + ' expLen=' + expected.length +
+      (got.length === expected.length ? '（长度相同 → 值不对）' : '（长度不同 → 可能有空白或拼写问题）')
+    );
     return new Response(
       JSON.stringify({ ok: false, error: 'token 不符' }),
       { status: 401, headers: { 'content-type': 'application/json; charset=utf-8' } }
