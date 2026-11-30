@@ -44,10 +44,26 @@ export const K = {
   notifiedTotal: 'pv:notified:total',
   notifiedPath: (p) => 'pv:notified:path:' + p,
   reportTotal: 'pv:report:total',
-  reportAt: 'pv:report:at'
+  reportAt: 'pv:report:at',
+  // 「新高」类通知的去重键。
+  // 为什么必须单独记一个键：best 是【随浏览量同步推高】的，
+  // 下一次访问 todayPath = 上次 + 1 又大于新的 best，所以「创新高」这个条件
+  // 在当天每一次访问里都成立 —— 不加去重就等于每次访问发一封邮件。
+  newHighDay: (d) => 'pv:nh:day:' + d,
+  newHighPath: (d, p) => 'pv:nh:path:' + d + ':' + p
 };
 
 const HOUR_TTL = 60 * 60 * 24 * 14;   // 小时数据留 14 天足够画曲线
+
+// 发信硬上限：每小时最多几封。
+// 为什么要有：/api/views 是公开的，任何人对任意路径连发 POST 都能走到发信逻辑。
+// 只在业务层去重不够 —— 一个攻击者可以用一万个不同路径把每一封都撑成「首次」。
+// 这一层是最后的闸门：即使前面的判断全被绕过，一小时也只出这么几封。
+const MAIL_HOURLY_CAP = 6;
+
+// 去重键的有效期。3 天足够 —— 同一天内的重复已经在键存在期间被挡住，
+// 过期之后又是一轮新的判断。
+const NEWHIGH_TTL = 60 * 60 * 24 * 3;
 
 export function toInt(v) {
   const n = parseInt(v, 10);
@@ -211,6 +227,21 @@ async function notify(env, subject, html, text) {
     console.log('[notify] 跳过：缺少密钥 ' + missing.join(', '));
     return false;
   }
+
+  // 每小时发信配额。
+  // 位置放在真正发信之前、业务判断之后 —— 业务层该记的"已通知"状态照常写，
+  // 被配额挡掉的只是"这封邮件"本身，不会让下次误以为还没通知过而反复重试。
+  if (env.PAGEVIEWS) {
+    const capKey = 'pv:rl:mailh:' + shanghaiHour();
+    const used = toInt(await env.PAGEVIEWS.get(capKey));
+    if (used >= MAIL_HOURLY_CAP) {
+      console.log('[notify] 跳过（本小时已达 ' + MAIL_HOURLY_CAP + ' 封上限）：' + subject);
+      return false;
+    }
+    // TTL 给 2 小时：跨小时边界时旧键自然过期，不用按整点清理
+    await env.PAGEVIEWS.put(capKey, String(used + 1), { expirationTtl: 7200 });
+  }
+
   try {
     await sendMail({
       host: env.SMTP_HOST || 'smtp.qq.com',
@@ -253,7 +284,13 @@ export async function checkMilestones(env, path, counts) {
   await kv.put(hKey, String(hourCount), { expirationTtl: HOUR_TTL });
 
   const bestDay = toInt(await kv.get(K.bestDay));
-  if (bestDay > 0 && todayTotal > bestDay) {
+  // 当天只发一次。
+  // 不加这个判断的话：best 在下面会被同步推高到 todayTotal，
+  // 而下一次访问 todayTotal+1 又大于新的 best —— 「创新高」在这天剩下的
+  // 每一次访问里都成立，等于每次访问发一封。实测就是这样被刷爆的。
+  const nhDayKey = K.newHighDay(today);
+  const nhDayDone = await kv.get(nhDayKey);
+  if (bestDay > 0 && todayTotal > bestDay && !nhDayDone) {
     fired.push('站点单日新高');
     await notify(env,
       '📈 站点单日访问创新高：' + todayTotal + ' 次',
@@ -273,6 +310,7 @@ export async function checkMilestones(env, path, counts) {
       '站点单日访问创新高：' + todayTotal + ' 次\n' +
       '今天 ' + today + '，此前最好 ' + bestDay + ' 次，提升 +' + (todayTotal - bestDay) + '\n' +
       '站点总浏览量：' + counts.total + ' 次\n');
+    await kv.put(nhDayKey, '1', { expirationTtl: NEWHIGH_TTL });
   }
   if (todayTotal > bestDay) await kv.put(K.bestDay, String(todayTotal));
 
@@ -334,7 +372,10 @@ export async function checkMilestones(env, path, counts) {
 
   const bpKey = K.bestPath(path);
   const bestPath = toInt(await kv.get(bpKey));
-  if (bestPath > 0 && todayPath > bestPath) {
+  // 和站点维度同样的理由：当天只发一次
+  const nhPathKey = K.newHighPath(today, path);
+  const nhPathDone = await kv.get(nhPathKey);
+  if (bestPath > 0 && todayPath > bestPath && !nhPathDone) {
     fired.push('单篇单日新高');
     await notify(env,
       '🔥 《' + shortName(path) + '》单日阅读创新高：' + todayPath + ' 次',
@@ -350,6 +391,7 @@ export async function checkMilestones(env, path, counts) {
         '</div>'),
       '《' + shortName(path) + '》单日阅读创新高：' + todayPath + ' 次（此前最好 ' + bestPath + ' 次）\n' +
       siteUrl(env, path) + '\n');
+    await kv.put(nhPathKey, '1', { expirationTtl: NEWHIGH_TTL });
   }
   if (todayPath > bestPath) await kv.put(bpKey, String(todayPath));
 

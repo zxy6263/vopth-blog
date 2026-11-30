@@ -87,12 +87,109 @@ function normalizePath(raw) {
   return p;
 }
 
+// ---------------------------------------------------------------------------
+//  浏览量写入口的三道闸（/api/views 是公开的，任何人都能 POST）
+// ---------------------------------------------------------------------------
+
+/** FNV-1a 短哈希。只用来做限流键，不需要抗碰撞，也不需要可逆。 */
+function fnv1a(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return h.toString(36);
+}
+
+// 已知的页面路径形状。
+// 先按形状放行是【故意的】：这条路径不产生任何子请求、不会失败，
+// 所以真实访客的计数绝不会因为这里判断失误而丢掉
+// （目录路径的 HEAD 行为如果和预期不一致，后果是全网阅读数静默归零）。
+const KNOWN_PATH_RES = [
+  /^\/$/,                                        // 首页及分页
+  /^\/page\/\d+\/$/,
+  /^\/archives\/$/,
+  /^\/archives\/\d{4}\/$/,
+  /^\/archives\/\d{4}\/\d{2}\/$/,
+  /^\/categories\/$/,
+  /^\/categories\/[^/]+\/$/,
+  /^\/tags\/$/,
+  /^\/tags\/[^/]+\/$/,
+  /^\/about\/$/,
+  /^\/link\/$/,
+  /^\/subscribe\/$/,
+  /^\/\d{4}\/\d{2}\/\d{2}\/[A-Za-z0-9._-]+\/$/   // 文章
+];
+
+function isKnownPathShape(p) {
+  for (let i = 0; i < KNOWN_PATH_RES.length; i++) {
+    if (KNOWN_PATH_RES[i].test(p)) return true;
+  }
+  return false;
+}
+
+/**
+ * 路径是否真实存在。
+ * 只缓存【命中】，不缓存未命中 —— 否则攻击者用随机路径就能把 KV 填满，
+ * 那正是我们要防的事。未命中的重复探测只是再做一次 HEAD，很便宜。
+ */
+async function pathExists(env, url, p) {
+  const ck = 'pv:px:' + fnv1a(p);
+  if (await env.PAGEVIEWS.get(ck)) return true;
+
+  let ok = false;
+  try {
+    const res = await env.ASSETS.fetch(new Request(new URL(p, url.origin), { method: 'HEAD' }));
+    ok = res.ok;
+  } catch (e) {
+    // 自检本身失败时放行 —— 宁可少拦一次，也不能让真实访客计不上数
+    console.log('[views] pathExists 自检失败，放行：' + (e && e.message));
+    return true;
+  }
+  if (ok) await env.PAGEVIEWS.put(ck, '1', { expirationTtl: 3600 });
+  return ok;
+}
+
+// 每个 IP 每小时最多能 +1 多少次。
+// 真人一小时内翻 60 个页面已经很夸张了；而脚本单线程刷会立刻顶到上限。
+const IP_BUMP_CAP = 60;
+
+/**
+ * 这个 IP 本小时还有没有 +1 的额度。
+ * 用【每 IP 每小时一个桶】而不是【每 IP+每路径一个键】：
+ * 后者被攻击者用随机路径扫一遍就是一个无限大的键空间。
+ */
+async function bumpAllowed(env, request) {
+  const ip = request.headers.get('CF-Connecting-IP') || '';
+  // 拿不到 IP 就不拦（不能因为取不到就把正常访客挡了）
+  if (!ip) return true;
+
+  const hourKey = 'pv:rl:ip:' + new Date().toISOString().slice(0, 13) + ':' + fnv1a(ip);
+  const used = toInt(await env.PAGEVIEWS.get(hourKey));
+  if (used >= IP_BUMP_CAP) return false;
+
+  await env.PAGEVIEWS.put(hourKey, String(used + 1), { expirationTtl: 7200 });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+//  CORS：不发
+//
+//  为什么原来是 `access-control-allow-origin: *` 而现在一个都不发：
+//    page-views.js / 后台页 / 手表端请求的全都是【同源】——
+//    同源请求根本不经过 CORS 检查，那些响应头一个都用不上。
+//    但它们把接口开放给了全世界：任何站点都能用访客的浏览器跨站刷计数，
+//    而且请求用的是真实访客的 IP，天然绕过基于 IP 的限流。
+//
+//  所以这里只声明 `vary: origin`，不发任何 allow-origin 头。
+//  非本站来源读不到响应，同源不受任何影响。
+//
+//  如果要加跨域调用方（比如把某个组件嵌到别的站），
+//  正确做法是加一个显式收 Origin 的辅助函数，只对白名单回 origin，
+//  绝不要改回 `*`。
+// ---------------------------------------------------------------------------
 function corsHeaders() {
-  return {
-    'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'content-type'
-  };
+  return { 'vary': 'Origin' };
 }
 
 function json(body, status, extraHeaders) {
@@ -472,6 +569,21 @@ export default {
     // 上次执行有没有抛异常，这三件事原来只能在有 Access 的后台看，
     // 每次排查都要人肉念一遍，太慢。这里只给"数量和时刻"，不给 slug / 标题。
     if (p === '/api/sched-status' || p === '/api/sched-status/') {
+      // 可选鉴权。
+      // 为什么是「可选」而不是强制：
+      //   这条接口现在是 GitHub Actions 的 uptime workflow 在轮询，
+      //   它目前不带任何凭据。如果这里直接强制校验，等于把监控一起弄死 ——
+      //   而监控正是上次排查"部署没生效"唯一可靠的那条腿。
+      //   所以做成：Worker 上配了 SCHED_STATUS_TOKEN 就必须带；
+      //   没配就保持原行为。站主配好 secret 并同步更新 uptime.yml 之后自动锁上。
+      const needTok = String(env.SCHED_STATUS_TOKEN || '').trim();
+      if (needTok) {
+        const gotTok = String(request.headers.get('X-Sched-Token') || '').trim();
+        if (gotTok !== needTok) {
+          return json({ error: 'forbidden' }, 403, { 'cache-control': 'no-store' });
+        }
+      }
+
       try {
         // ⭐ 顺手跑一次到期检查。为什么挂在这个接口上：
         //   GitHub Actions 的 uptime workflow 每 5 分钟请求一次这里，请求是从
@@ -564,6 +676,20 @@ export default {
 
       try {
         if (request.method === 'POST') {
+          // 闸一：路径必须像站上的页面。
+          // 已知形状直接放行（零成本、不可能误杀）；不认识的形状才去问静态资源。
+          if (!isKnownPathShape(path) && !(await pathExists(env, url, path))) {
+            return json({ error: 'unknown path' }, 404);
+          }
+
+          // 闸二：每 IP 每小时 +1 次数上限。
+          // 超了不报错、照常返回当前计数 —— 前端页面不该因为被限流而显示异常，
+          // 只是数字不再往上涨。
+          if (!(await bumpAllowed(env, request))) {
+            const cur = await readCounts(env, key);
+            return json({ path: path, views: cur.views, total: cur.total });
+          }
+
           const r = await bump(env, key);
           // 里程碑检测（可能发信，几秒钟）不要挡在访客请求的前面：
           // 丢进 waitUntil，响应立刻返回，发信在后台继续。

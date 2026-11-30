@@ -74,6 +74,9 @@ jobs:
       - name: 巡检 vopth.xyz
         env:
           FLASHDUTY_WEBHOOK: ${{ secrets.FLASHDUTY_WEBHOOK }}
+          # 可选：和 Worker 上的 SCHED_STATUS_TOKEN 配成同一个值才会启用校验。
+          # 不配就是空串，行为与改动前完全一致。
+          SCHED_STATUS_TOKEN: ${{ secrets.SCHED_STATUS_TOKEN }}
         run: |
           set -u
 
@@ -236,7 +239,16 @@ jobs:
           fi
 
           echo "==================== 9. 定时任务心跳 ==================="
-          st=$(curl -sS -m 20 "$SITE/api/sched-status" || echo "")
+          # 可选凭据：Worker 上如果配了 SCHED_STATUS_TOKEN，这里必须带同一个值。
+          # 没配 secret 时：这个变量是空串，请求不带该头，而 Worker 那边也没配 ——
+          # 两边都空 = 保持原来的公开行为，不会把监控弄死。
+          # 配了 secret 却没在 Worker 上配：Worker 仍放行（它没配就不校验），也不影响。
+          # 只有两边都配了才真正上锁。
+          if [ -n "${SCHED_STATUS_TOKEN:-}" ]; then
+            st=$(curl -sS -m 20 -H "X-Sched-Token: $SCHED_STATUS_TOKEN" "$SITE/api/sched-status" || echo "")
+          else
+            st=$(curl -sS -m 20 "$SITE/api/sched-status" || echo "")
+          fi
           if [ "$HAVE_JQ" = "1" ]; then
             last=$(echo "$st" | jq -r '.lastRun.at // empty' 2>/dev/null || true)
             via=$(echo "$st" | jq -r '.lastRun.via // "?"' 2>/dev/null || echo "?")
