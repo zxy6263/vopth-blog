@@ -72,6 +72,16 @@ function normalizePath(raw) {
   // 但不拦的话谁都能往 KV 里塞一堆 "/../x/" 这种垃圾键
   if (p.indexOf('..') !== -1) return null;
 
+  // ⚠️ 协议相对路径（//host/path）必须挡掉 —— 这是 V7（盲 SSRF）的根因之一。
+  //    原因：pathExists() 里用 new URL(p, url.origin) 拼探测地址，
+  //    而 new URL('//evil.com/x', 'https://vopth.xyz') == 'https://evil.com/x' ——
+  //    主机被换掉了。于是「这个页面在不在」的自检，变成了「替攻击者去敲 evil.com」。
+  //    实测：
+  //      path=//example.com/                 → 200（远端 2xx，被放行，KV 写入脏键）
+  //      path=//example.com/no-such-path/    → 404 unknown path（远端 404）
+  //    两条的差异就是「Worker 真的发出了请求」的证据。
+  if (p.startsWith('//')) return null;
+
   // 挡掉控制字符
   if (/[\u0000-\u001f\u007f]/.test(p)) return null;
 
@@ -139,7 +149,14 @@ async function pathExists(env, url, p) {
 
   let ok = false;
   try {
-    const res = await env.ASSETS.fetch(new Request(new URL(p, url.origin), { method: 'HEAD' }));
+    const probeUrl = new URL(p, url.origin);
+    // 纵深防御（V7）：即使 normalizePath 哪天被绕过，也绝不允许请求离开本站主机。
+    // 这一行是「自检」和「SSRF」之间的唯一分界线，不要删。
+    if (probeUrl.host !== url.host) {
+      console.log('[views] pathExists 拒绝跨主机自检：' + probeUrl.host);
+      return false;
+    }
+    const res = await env.ASSETS.fetch(new Request(probeUrl, { method: 'HEAD' }));
     ok = res.ok;
   } catch (e) {
     // 自检本身失败时放行 —— 宁可少拦一次，也不能让真实访客计不上数
@@ -170,6 +187,47 @@ async function bumpAllowed(env, request) {
 
   await env.PAGEVIEWS.put(hourKey, String(used + 1), { expirationTtl: 7200 });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+//  通用小工具（2026-11-30 第二轮渗透补丁）
+// ---------------------------------------------------------------------------
+
+/**
+ * 通用计数桶：返回 true = 本次还允许。
+ * 按「每 IP 每小时一个桶」计数，和 bumpAllowed 同一套思路
+ * （不用每 IP+每路径一个键 —— 那等于给攻击者一个无限大的键空间）。
+ *
+ * KV 最终一致性下会有少量漏，够用 —— 目标是挡住单 IP 脚本刷，不是精确计费。
+ */
+async function hitBucket(env, request, name, cap, ttlSeconds) {
+  const ip = request.headers.get('CF-Connecting-IP') || '';
+  if (!ip) return true;                        // 拿不到 IP 就不拦
+  const key = 'pv:rl:' + name + ':' + new Date().toISOString().slice(0, 13) + ':' + fnv1a(ip);
+  const used = toInt(await env.PAGEVIEWS.get(key));
+  if (used >= cap) return false;
+  await env.PAGEVIEWS.put(key, String(used + 1), { expirationTtl: ttlSeconds });
+  return true;
+}
+
+// 每个 IP 每小时最多读多少次计数（V8）。
+// 每次 GET = 2 次 KV 读 + 1 行 D1 写，而 KV 免费额度只有 10 万读/天。
+// 600 次/小时对真人是绰绰有余（一小时内翻 600 个页面不是人干的事），
+// 却把「单 IP 打光读额度」的成本从 5 万次抬到 ~1.7 亿次。
+const IP_READ_CAP = 600;
+
+async function readAllowed(env, request) {
+  return hitBucket(env, request, 'view-read', IP_READ_CAP, 7200);
+}
+
+/** 常量时间字符串比较（长度先比，再逐字符异或累积）。life.js 里已有同一份实现。 */
+function safeEqualStr(a, b) {
+  const x = String(a == null ? '' : a);
+  const y = String(b == null ? '' : b);
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,8 +302,16 @@ export default {
     //  用法：/api/mail-test?key=<MAIL_TEST_KEY>
     //  ------------------------------------------------------------------
     if (p === '/api/mail-test') {
+      // 失败限流（V10）：原来错误 key 完全没有约束 ——
+      // 实测连打 5 次错误 key 全是 403、无限速、无延迟；
+      // 而下面那个「一分钟一条」的发信限流只装在【鉴权通过之后】，挡不住爆破。
+      if (!(await hitBucket(env, request, 'mailtest-try', 10, 3600))) {
+        return json({ error: 'too many requests' }, 429, { 'retry-after': '3600' });
+      }
+
       const key = url.searchParams.get('key') || '';
-      if (!env.MAIL_TEST_KEY || key !== env.MAIL_TEST_KEY) {
+      // 常量时间比较：原来的 !== 逐字符早退，长度和前缀都能从耗时里读出来。
+      if (!env.MAIL_TEST_KEY || !safeEqualStr(key, env.MAIL_TEST_KEY)) {
         return json({ error: 'forbidden' }, 403);
       }
 
@@ -347,7 +413,11 @@ export default {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
           'x-robots-tag': 'noindex, nofollow',
-          'referrer-policy': 'same-origin'
+          'referrer-policy': 'same-origin',
+          // ⚠️ V12：_headers 只作用于【静态资源】，Worker 自己 new Response 的
+          //    响应不吃它 —— 所以后台页原来一条框架防护都没有（比静态页更裸）。
+          'x-frame-options': 'DENY',
+          'content-security-policy': "frame-ancestors 'none'"
         }
       });
     }
@@ -584,6 +654,12 @@ export default {
         }
       }
 
+      // 闸（V9）：这条接口即使不配 token 也公开，那就必须限流 ——
+      // 否则任何人都能拿它当「唤醒内部调度器」的免费按钮。
+      if (!(await hitBucket(env, request, 'sched-status', 60, 7200))) {
+        return json({ error: 'too many requests' }, 429, { 'retry-after': '3600' });
+      }
+
       try {
         // ⭐ 顺手跑一次到期检查。为什么挂在这个接口上：
         //   GitHub Actions 的 uptime workflow 每 5 分钟请求一次这里，请求是从
@@ -593,6 +669,19 @@ export default {
         //   在这条腿修好之前，这个由外部定时器驱动的入口就是最可靠的一条。
         //   刻意 await（而不是丢 waitUntil）：这样返回给调用方的就是跑完后的状态，
         //   排查时一次请求就能看到结果。到点需要跑时最坏多花一两秒（要提交 GitHub）。
+        // ⚠️ V9 的处置：驱动照旧，但未鉴权时只看得到心跳。
+        //
+        // 为什么【不】按报告建议的「未鉴权就不驱动」：
+        //   maybeRunSchedules 自带 5 分钟节流（admin.js:755），被反复驱动时
+        //   每次只花 1 次 KV 读 —— 驱动的真实成本可以忽略。
+        //   而实测 via="lazy" 证明 Cloudflare cron 从未触发，这条 lazy 路径
+        //   是排期发布的唯一支柱；把它关掉等于让定时文章停摆，
+        //   换来的只是省下几十次 KV 读，不划算。
+        //
+        // 真正有害的是【信息泄露】：pendingCount / 失败原因 / lastOkAt /
+        // 部署标记 build，这些能让外人推断站点在做什么、什么时候失败。
+        // 所以未鉴权时只回「活着 + 心跳时刻」，够 uptime.yml 判断新鲜度，
+        // 不够别人做侦察。
         try {
           await maybeRunSchedules(env);
         } catch (e) {
@@ -601,6 +690,18 @@ export default {
         const st = await scheduleStatus(env);
         // 部署标记：用来确认"新代码到底上线了没有"。旧版本没有这个字段。
         st.build = '2026-10-06-lazyonstatus';
+
+        if (!needTok) {
+          // 未鉴权：精简载荷。
+          // uptime.yml 需要的是 lastRun.at（判新鲜度），
+          // .pendingCount / .via 缺省时会走 jq 的默认值，不影响监控。
+          return json({
+            ok: st.ok,
+            now: st.now,
+            lastRun: st.lastRun ? { at: st.lastRun.at, lastOkAt: st.lastRun.lastOkAt } : null
+          }, 200, { 'cache-control': 'no-store' });
+        }
+
         return json(st, 200, { 'cache-control': 'no-store' });
       } catch (e) {
         return json({ ok: false, error: String(e && e.message) }, 500, { 'cache-control': 'no-store' });
@@ -719,6 +820,14 @@ export default {
           return json({ path: path, views: r.views, total: r.total });
         }
         if (request.method === 'GET') {
+          // 闸三（V8）：读也要限流。
+          // 为什么：GET 每次 2 次 KV 读 + 1 行 D1 写（recordVisit），
+          // 而原来只有 POST 装了闸、GET 一次都没有 ——
+          // 单 IP 刷 5 万次就能把 KV 每日 10 万读额度打光，
+          // 之后 readCounts 抛错，全站每一篇的「阅读 N」一起变 500（实测确认无任何限流）。
+          if (!(await readAllowed(env, request))) {
+            return json({ error: 'too many requests' }, 429, { 'retry-after': '3600' });
+          }
           const r = await readCounts(env, key);
           // ⚠️ 兜底在 GET 上【也必须】跑。
           // 原来只挂在 POST（+1）分支上，2026-10-06 查 cron 时发现这是个漏洞：
