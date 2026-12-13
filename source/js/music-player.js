@@ -496,6 +496,7 @@
       if (opened) return;
       opened = true;
       root.setAttribute('data-state', 'open');
+      toggleBtn.classList.add('is-active');
       toggleBtn.setAttribute('aria-label', '收起音乐播放器');
       if (remember !== false) store(CONFIG.storageKey, '1');
 
@@ -513,14 +514,24 @@
       log('opened');
     }
 
+    /**
+     * 收起面板 = 只把面板藏起来，【不暂停】。
+     *
+     * 为什么：站主要的是"后台播放"——收起来还能听的才是背景音乐，
+     * 一收就停那不叫背景音乐。所以这里不碰 audio.pause()。
+     *
+     * 那怎么停：重新打开面板 → 点暂停键。
+     * 为了让人知道"现在还在响"，悬浮按钮会在播放时加 .is-playing
+     * （见 CSS 里那个呼吸的圆环），收起状态下也一直有。
+     */
     function closePanel(remember) {
       if (!opened) return;
       opened = false;
       root.setAttribute('data-state', 'closed');
-      toggleBtn.setAttribute('aria-label', '打开音乐播放器');
+      toggleBtn.classList.remove('is-active');
+      toggleBtn.setAttribute('aria-label', '展开音乐播放器');
       if (remember !== false) store(CONFIG.storageKey, '0');
-      audio.pause();               // 收起来就停，避免"看不见还在响"
-      log('closed');
+      log('closed（继续播放）');
     }
 
     toggleBtn.addEventListener('click', function () {

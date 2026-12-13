@@ -1469,9 +1469,64 @@
   letter-spacing: 0.02em;
 }
 
-/* 正在出声时，悬浮按钮给一点点视觉反馈 */
+/* 正在出声时：按钮外面一圈会呼吸的柔光。
+ *
+ * 为什么需要它：收起面板【不暂停】（站主要的是后台播放），
+ * 那就必须让人一眼看出"现在还在响"，否则关了面板会以为停了。
+ *
+ * 为什么用 outline 而不是 ::before 画圈：
+ *   .vopth-music-toggle 上有 overflow: hidden（用来裁镜面扫光），
+ *   用伪元素画的外圈会被它裁掉；outline 不受 overflow 影响。
+ */
 .vopth-music-toggle.is-playing {
   color: #4a6cf7;
+  outline: 2px solid rgba(74, 108, 247, 0.55);
+  outline-offset: 2px;
+  animation: vw-music-ring 2.4s ease-in-out infinite;
+}
+
+@keyframes vw-music-ring {
+  0%,
+  100% {
+    outline-offset: 2px;
+    outline-color: rgba(74, 108, 247, 0.55);
+  }
+
+  50% {
+    outline-offset: 5px;
+    outline-color: rgba(74, 108, 247, 0.1);
+  }
+}
+
+/* 深色模式：深底上蓝环不够亮，换成更浅的冷色 */
+[data-theme="dark"] .vopth-music-toggle.is-playing {
+  color: #a8bdff;
+  outline-color: rgba(168, 189, 255, 0.5);
+}
+
+@keyframes vw-music-ring-dark {
+  0%,
+  100% {
+    outline-offset: 2px;
+    outline-color: rgba(168, 189, 255, 0.5);
+  }
+
+  50% {
+    outline-offset: 5px;
+    outline-color: rgba(168, 189, 255, 0.08);
+  }
+}
+
+[data-theme="dark"] .vopth-music-toggle.is-playing {
+  animation-name: vw-music-ring-dark;
+}
+
+/* 减少动态效果：环留着（还要靠它表示"在响"），但不要呼吸 */
+@media (prefers-reduced-motion: reduce) {
+  .vopth-music-toggle.is-playing {
+    animation: none;
+    outline-offset: 3px;
+  }
 }
 
 /* 深色模式：按钮和进度条都要提亮，否则压在深底上看不见 */
