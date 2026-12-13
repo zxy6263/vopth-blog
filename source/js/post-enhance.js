@@ -131,6 +131,12 @@
       if (a.dataset.vwExt === '1') continue;            // 已处理
       if (a.classList.contains('headerlink')) continue;  // 标题锚点，不是外链
       if (a.closest('pre, code, .highlight')) continue; // 代码里的不算
+      // 已经是「玻璃按钮」形态的链接不加箭头。
+      // 为什么：这些按钮的 ::after 被用来画悬停扫光（.about-links a::after），
+      // 而 ↗ 的样式（#article-container a.vw-ext-link::after）优先级更高，
+      // 会把扫光的 transform 覆盖掉 —— 表现是扫光动画结束后白光停在按钮上不动。
+      // 而且按钮本身已经有图标了，再加一个 ↗ 也是重复。
+      if (a.closest('.about-links, .ph-links')) continue;
       if (!isExternal(a)) continue;
 
       a.dataset.vwExt = '1';

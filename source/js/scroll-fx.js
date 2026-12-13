@@ -1,30 +1,32 @@
 /**
- * 滚动入场 + 卡片跟随光斑。
+ * 滚动缓入（模糊）+ 卡片跟随光斑
+ * ===========================================================================
  *
- * ⚠️ 设计前提：这个脚本绝不能让页面内容不可见。
- *   第一版只靠 IntersectionObserver，结果关于页整页空白 ——
- *   25 个元素全部卡在 vw-reveal-wait（opacity 0），observer 没触发，
+ *  ⚠️ 设计前提：这个脚本绝不能让页面内容不可见。
+ *   第一版只靠 IntersectionObserver，结果进了关于页整页空白 ——
+ *   25 个元素全卡在 vw-reveal-wait（opacity 0），observer 没触发，
  *   而元素自己不知道「我该显示了」。任何观察类动画都有这个风险
- *   （observer 被 GC、元素在 observe 后被替换、浏览器标签页冻结……
+ *   （observer 被 GC、元素在 observe 后被替换、浏览器标签页冻结……）。
  *   具体原因可以慢慢查，但「白屏」这个后果一次都不能有）。
  *
- *   所以现在分三层：
- *     1. 观察时已经在视口里（或已在视口上方）的 -> 立刻展开，不进等待态
+ *   所以现在分三层，任何一层活着都能让内容出现：
+ *     1. 观察时已经在视口里 -> 立刻展开，不进等待态
  *     2. 只有视口下方的才加 vw-reveal-wait 并交给 observer
- *     3. 两道兜底：定时检查 + 滚动时检查，凡在视口内还没展开的一律强制展开
+ *     3. 兜底：定时 + 滚动时检查，凡【真的在视口内】还没展开的一律强制展开
  *
- * 滚动入场
- * --------
- * 用 IntersectionObserver 而不是监听 scroll：不占主线程、一次性、不会来回闪。
- * 错峰按「同一批进入视口的元素」按下标算延迟，不是全局下标 ——
- * 否则翻到第 30 篇时延迟会累加到 1 秒以上；这里封顶 260ms。
+ *  重放（2026-12 改）
+ *   原来展开后就 unobserve，元素这辈子只动一次。
+ *   现在改成双向：
+ *     · 进入「视口下沿上方 8%」的线 -> 展开（模糊 -> 清晰）
+ *     · 完全离开视口 -> 重新挂回等待态，下次再进来重新展开
+ *   两个 observer 用不同的 rootMargin 制造迟滞，避免卡在边界上反复抖动。
  *
- * 鼠标光斑
- * --------
- * 用 CSS 变量把鼠标位置写给卡片（--mx / --my），光斑在 CSS 里画。
- * JS 只负责「写两个数字」，绘制交给合成层，不会触发 layout。
- * 用 rAF 节流：pointermove 触发频率远高于一帧一次，直接写变量会让样式重算排队。
+ *  为什么兜底不能像以前那样把「视口上方」的也展开
+ *   以前 r.top < vh 会把所有负 top 的（已经在视口上方的）也展开 ——
+ *   对一次性动画无害，但会让重放永远失效（元素在视口外被提前拉成清晰态）。
+ *   现在必须要求「真的和视口相交」：top < vh && bottom > 0。
  */
+
 (function () {
   'use strict';
 
@@ -42,28 +44,47 @@
     '#pagination .page-number',
   ];
 
-  var STAGGER = 45;
-  var MAX_STAGGER = 260;
+  var STAGGER = 45;          // 同一批进入的元素之间错开多少毫秒
+  var MAX_STAGGER = 260;     // 错开总量封顶（否则翻到第 30 篇时延迟会累加到 1 秒以上）
   var FAILSAFE_DELAY = 1200;
+  var SETTLE_MS = 700;       // 过渡时长 + 余量，过了就把 transitionDelay 清掉
 
-  var observer = null;
+  var showObs = null;        // 进入 -> 展开
+  var hideObs = null;        // 完全离开 -> 收回等待态
 
   // ======================================================================
-  // 展开
+  // 展开 / 收回
   // ======================================================================
   function reveal(el, delay) {
-    // 关键：把 wait 态摘掉，不要指望 CSS 里两个类的顺序决定谁赢
+    if (!el.classList.contains('vw-reveal-wait') && el.dataset.vwRevealed === '1') {
+      // 已经是展开态，别重复触发（会把过渡打断再重来）
+      return;
+    }
+    var d = delay || 0;
+    el.style.transitionDelay = d + 'ms';
+    // 摘掉等待态、挂上展开态。两个类都在 CSS 里定义，不靠顺序取胜。
     el.classList.remove('vw-reveal-wait');
-    el.style.transitionDelay = (delay || 0) + 'ms';
     el.classList.add('vw-reveal-in');
     el.dataset.vwRevealed = '1';
 
     setTimeout(function () {
       el.style.transitionDelay = '';
+      // 展开完成后回到自然态：既不等待也不在动画态，
+      // 这样下次要收回时重新加 vw-reveal-wait 就是干净的起点。
       el.classList.remove('vw-reveal-in');
-      // 展开后回到「不该被 will-change 占着」的状态
-      el.style.willChange = '';
-    }, (delay || 0) + 700);
+    }, d + SETTLE_MS);
+  }
+
+  /**
+   * 收回等待态（为下次进入重放）。
+   * 只在元素【完全离开视口】时调用 —— 由 hideObs 保证。
+   */
+  function hide(el) {
+    if (el.dataset.vwRevealed !== '1') return;   // 本来就没展开，不用管
+    el.style.transitionDelay = '0ms';
+    el.classList.remove('vw-reveal-in');
+    el.classList.add('vw-reveal-wait');
+    el.dataset.vwRevealed = '0';
   }
 
   function revealAll() {
@@ -91,9 +112,9 @@
   }
 
   // ======================================================================
-  // 初始化
+  // 观察
   // ======================================================================
-  function initObserver() {
+  function initObservers() {
     if (!('IntersectionObserver' in window)) {
       revealAll();
       return;
@@ -103,64 +124,84 @@
     if (!targets.length) return;
 
     var vh = window.innerHeight || document.documentElement.clientHeight;
-    // 视口底部留 8% 余量：元素露出 8% 以上才算「进入」
-    var line = vh * 0.92;
-
+    var line = vh * 0.92;                 // 露出 8% 以上才算「进入」
     var instant = [];
     var deferred = [];
 
     for (var i = 0; i < targets.length; i++) {
       var r = targets[i].getBoundingClientRect();
-      // r.top < line 包含「在视口内」和「已经在视口上方」（负值）
-      if (r.top < line) instant.push(targets[i]);
+      if (r.top < line && r.bottom > 0) instant.push(targets[i]);
       else deferred.push(targets[i]);
     }
 
-    // ① 视口内的直接展开，连等待态都不加 —— 这是防白屏的第一道保险
+    // ① 视口内的直接展开，连等待态都不加 —— 防白屏第一道保险
     for (var a = 0; a < instant.length; a++) {
       reveal(instant[a], Math.min(a * STAGGER, MAX_STAGGER));
     }
 
-    // ② 视口下方的才进入等待 + 观察
-    if (deferred.length) {
-      if (!observer) {
-        observer = new IntersectionObserver(function (entries) {
-          var batch = [];
-          for (var k = 0; k < entries.length; k++) {
-            if (entries[k].isIntersecting) batch.push(entries[k].target);
-          }
-          batch.sort(function (x, y) {
-            return x.getBoundingClientRect().top - y.getBoundingClientRect().top;
-          });
-          for (var m = 0; m < batch.length; m++) {
-            observer.unobserve(batch[m]);
-            reveal(batch[m], Math.min(m * STAGGER, MAX_STAGGER));
-          }
-        }, {
-          rootMargin: '0px 0px -8% 0px',
-          threshold: 0.01,
+    if (!deferred.length) return;
+
+    // ② 视口下方的进入等待 + 观察
+    if (!showObs) {
+      showObs = new IntersectionObserver(function (entries) {
+        var batch = [];
+        for (var k = 0; k < entries.length; k++) {
+          if (entries[k].isIntersecting) batch.push(entries[k].target);
+        }
+        if (!batch.length) return;
+        // 同一批按视觉顺序错开，而不是按 observer 的回调顺序
+        batch.sort(function (x, y) {
+          return x.getBoundingClientRect().top - y.getBoundingClientRect().top;
         });
-      }
-      for (var b = 0; b < deferred.length; b++) {
-        deferred[b].classList.add('vw-reveal-wait');
-        observer.observe(deferred[b]);
-      }
+        for (var m = 0; m < batch.length; m++) {
+          reveal(batch[m], Math.min(m * STAGGER, MAX_STAGGER));
+        }
+      }, {
+        rootMargin: '0px 0px -8% 0px',    // 底部收 8%，露出更多才算进入
+        threshold: 0.01,
+      });
     }
 
-    // ③ 第二道保险：定时把「还在视口内但没展开」的强制展开
+    // ③ 完全离开视口才收回。
+    //    rootMargin 不收缩（0），所以「不再相交」= 真的整个出了视口，
+    //    与上面那条 -8% 之间形成迟滞，不会在边界反复抖。
+    if (!hideObs) {
+      hideObs = new IntersectionObserver(function (entries) {
+        for (var k = 0; k < entries.length; k++) {
+          if (!entries[k].isIntersecting) hide(entries[k].target);
+        }
+      }, {
+        rootMargin: '0px 0px 0px 0px',
+        threshold: 0,
+      });
+    }
+
+    for (var b = 0; b < deferred.length; b++) {
+      deferred[b].classList.add('vw-reveal-wait');
+      deferred[b].dataset.vwRevealed = '0';
+      showObs.observe(deferred[b]);
+      hideObs.observe(deferred[b]);
+    }
+
+    // ④ 第二道保险
     setTimeout(failsafe, FAILSAFE_DELAY);
   }
 
   // ======================================================================
-  // 兜底：凡在视口内还挂着 wait 的，一律展开
+  // 兜底：凡【真的在视口内】还挂着等待态的，一律展开
+  // ----------------------------------------------------------------------
+  // 注意条件必须是「与视口相交」（top < vh && bottom > 0），
+  // 不能只写 top < vh —— 后者会把视口上方已隐藏的元素也拉成展开态，
+  // 于是向上滚动时永远不会重放。
   // ======================================================================
   function failsafe() {
-    if (!document.querySelector('.vw-reveal-wait')) return;
-    var vh = window.innerHeight || document.documentElement.clientHeight;
     var stuck = document.querySelectorAll('.vw-reveal-wait');
+    if (!stuck.length) return;
+
+    var vh = window.innerHeight || document.documentElement.clientHeight;
     for (var i = 0; i < stuck.length; i++) {
       var r = stuck[i].getBoundingClientRect();
-      if (r.top < vh) reveal(stuck[i], 0);   // 包括在视口上方的（负 top）
+      if (r.top < vh && r.bottom > 0) reveal(stuck[i], 0);
     }
   }
 
@@ -215,9 +256,12 @@
     if (reduceMotion) {
       // 用户要求减少动态效果：不加任何等待态，更不需要观察
       var all = collectTargets();
-      for (var i = 0; i < all.length; i++) all[i].dataset.vwRevealed = '1';
+      for (var i = 0; i < all.length; i++) {
+        all[i].dataset.vwRevealed = '1';
+        all[i].classList.remove('vw-reveal-wait');
+      }
     } else {
-      initObserver();
+      initObservers();
     }
     bindSpotlight();
   }

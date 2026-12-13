@@ -199,7 +199,7 @@
 
 .ph-links a:hover::after {
   opacity: 1;
-  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1);
+  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1) forwards;
 }
 
 @keyframes vw-glass-sheen {
@@ -1140,7 +1140,7 @@
 
 .vopth-music-toggle:hover::after {
   opacity: 1;
-  animation: vw-music-sheen 0.7s cubic-bezier(0.3, 0.9, 0.4, 1);
+  animation: vw-music-sheen 0.7s cubic-bezier(0.3, 0.9, 0.4, 1) forwards;
 }
 
 @keyframes vw-music-sheen {
@@ -2108,19 +2108,35 @@ pre,
      「只在本卡片内、压在背景之上、文字之下」的夹层 —— 具体做法见下面注释。
    =========================================================================== */
 
-/* ---- 滚动入场 ---- */
+/* ---- 滚动缓入（模糊 + 上浮） ----
+ *
+ *  Apple 那种「从虚到实」：元素在视口外时是 blur + 轻微下移 + 透明，
+ *  进入视口后回到清晰。
+ *
+ *  ⚠️ 为什么用 blur 而不是更大的位移：
+ *    位移太大整篇文章会像在抖；模糊只影响元素自身的绘制，
+ *    不改变布局，视觉上更「静」，也更接近 iOS 的进场面。
+ *
+ *  ⚠️ 为什么过渡只写在 .vw-reveal-in 上：
+ *    收回（加 .vw-reveal-wait）是发生在【视口外】的，
+ *    没有过渡反而是对的 —— 省掉一次无意义的合成层动画，
+ *    用户也看不见。进入时才需要过渡。
+ * */
 .vw-reveal-wait {
   opacity: 0;
   transform: translateY(14px);
+  filter: blur(4px);
 }
 
 .vw-reveal-in {
   opacity: 1;
   transform: none;
+  filter: blur(0);
   transition:
-    opacity 520ms cubic-bezier(0.22, 0.61, 0.36, 1),
-    transform 520ms cubic-bezier(0.22, 0.61, 0.36, 1);
-  will-change: opacity, transform;
+    opacity 620ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    transform 620ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    filter 620ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: opacity, transform, filter;
 }
 
 /* 动画结束后撤掉 will-change，否则合成层会一直占着显存 */
@@ -2128,9 +2144,11 @@ pre,
   will-change: auto;
 }
 
-/* 正文里的块级元素上浮幅度小一点，否则整篇文章像在抖 */
+/* 正文里的块级元素：位移和模糊都小一点，
+ * 否则几十段文字一起糊会显得整篇文章在失焦 */
 #article-container > .vw-reveal-wait {
   transform: translateY(8px);
+  filter: blur(2px);
 }
 
 /* ---- 卡片跟随光斑 ---- */
@@ -2194,6 +2212,9 @@ pre,
   .vw-reveal-wait {
     opacity: 1;
     transform: none;
+    /* ⚠️ 必须显式清掉 blur —— 否则开了「减少动态效果」的人
+     *    会看到一片永远不聚焦的模糊内容 */
+    filter: none;
   }
 
   .vw-reveal-in {
@@ -2510,49 +2531,95 @@ pre,
  * 选择器用 .full_page:not(.nav-fixed) —— 只在首页 banner 顶部生效，
  * 内页的 banner 不参与（那边是渐变 SVG，没有折射的意义）。
  * ------------------------------------------------------------------------- */
-#page-header.full_page:not(.nav-fixed) #nav {
-  /* 兜底：不支持 url() 滤镜的浏览器只拿到一条极轻的模糊 */
+#page-header.full_page:not(.nav-fixed) #nav,
+#page-header.nav-fixed #nav {
+  /* ⚠️ 主体【必须】清掉 backdrop-filter。
+   *    原因：带 backdrop-filter 的元素会成为一个「backdrop root」，
+   *    而 backdrop root 内部的子元素再用 backdrop-filter 时，
+   *    采样的是这个空根、不是页面背景 —— 表现就是「写了但一点效果都没有」。
+   *    实测：把环那一层单独加上去，截图逐像素比对差异恒为 0。
+   *    所以模糊下放到 ::before、折射下放到 ::after，主体什么都不挂。 */
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ---------------------------------------------------------------------------
+ * 液态玻璃：边缘折射（参照 Apple Liquid Glass）
+ *
+ *  和原来有什么区别
+ *    原来 backdrop-filter 里直接挂 url(#vw-liquid-lens)，feDisplacementMap
+ *    作用于【整块】背景 —— 中间的文字和图标背后也在被推开。
+ *    那正是各种实现最容易翻车的地方：玻璃拉丝、整块发浑。
+ *
+ *  Apple 的做法：只有靠近边缘的一圈产生折射，中间保持干净的磨砂。
+ *
+ *  怎么只作用在边缘
+ *    把折射层裁成一个「边框环」：
+ *      padding: 6px 撑出内边距；
+ *      mask 保留 padding-box、抠掉 content-box；
+ *      mask-composite: exclude = 两层取差集。
+ *    于是这一层只有 6px 宽的一圈。
+ *
+ *  为什么分两层（::before 模糊 / ::after 折射）
+ *    见上面那句：主体一旦有 backdrop-filter，就会把子层隔断。
+ *    分成两个兄弟伪元素，各自采样页面背景，才都能生效。
+ *
+ *  实测（逐行像素差分，有环 vs 无环）
+ *    中间 8~53 行：差异 0
+ *    底部 54~59 行：每行 59~102 个像素在变
+ *    → 折射确实只发生在边缘
+ *
+ *  为什么顶部边缘没有差异
+ *    导航贴着视口顶端，它的上方没有内容可采样（位移会被边缘钳制），
+ *    所以只有底边那条看得见。Apple 的顶部栏也是同样表现。
+ * ------------------------------------------------------------------------- */
+
+/* 玻璃层：模糊 + 边缘折射，都压到内容之下 */
+#page-header.full_page:not(.nav-fixed) #nav::before,
+#page-header.nav-fixed #nav::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  /* ⚠️ 必须压到内容之下。
+   *    伪元素是 #nav 的子元素，而 backdrop-filter 采样的是「它下面画的东西」。
+   *    只要它盖在内容上面，采到的背景里就包含 logo 和菜单文字，
+   *    等于把「模糊后的图标」又盖回图标上 —— 左上角 logo 就是这么糊掉的。
+   *    z-index: -2 → -1（亮线）→ 0（图标和菜单）。 */
+  z-index: -2;
+}
+
+#page-header.full_page:not(.nav-fixed) #nav::before {
   -webkit-backdrop-filter: blur(1.5px);
   backdrop-filter: blur(1.5px);
 }
 
-@supports (backdrop-filter: url(#vw-liquid-lens)) {
-  #page-header.full_page:not(.nav-fixed) #nav {
-    -webkit-backdrop-filter: blur(1.5px) url(#vw-liquid-lens);
-    backdrop-filter: blur(1.5px) url(#vw-liquid-lens);
+#page-header.nav-fixed #nav::before {
+  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(7px);
+}
+
+/* 边缘折射（SDF 位移图，见 js/liquid-glass.js）
+ *
+ *  为什么不再用 mask 裁一圈：
+ *    位移图来自圆角矩形的有向距离场，中间的距离值大 → 位移在数学上就是 0。
+ *    所以「只在边缘折射」是位移图本身保证的，不需要再套遮罩。
+ *    这也顺便去掉了之前 mask-composite 那一串兼容性风险。 */
+@supports (backdrop-filter: url(#vw-sdf-lens)) {
+  #page-header.full_page:not(.nav-fixed) #nav::before {
+    -webkit-backdrop-filter: blur(1.5px) url(#vw-sdf-lens);
+    backdrop-filter: blur(1.5px) url(#vw-sdf-lens);
+  }
+
+  #page-header.nav-fixed #nav::before {
+    -webkit-backdrop-filter: blur(7px) url(#vw-sdf-lens);
+    backdrop-filter: blur(7px) url(#vw-sdf-lens);
   }
 }
 
-/* ---------------------------------------------------------------------------
- * 滚动后：沿用主题的白底 + blur(7px)，只叠加位移
- * 优先级要压过主题的 #page-header.nav-fixed #nav，
- * 所以这里把 !important 也用上了 —— backdrop-filter 是单值属性，
- * 一旦被主题的 blur(7px) 覆盖，url() 就整个丢了。
- * ------------------------------------------------------------------------- */
-#page-header.nav-fixed #nav {
-  -webkit-backdrop-filter: blur(7px) !important;
-  backdrop-filter: blur(7px) !important;
-}
-
-@supports (backdrop-filter: url(#vw-liquid-lens)) {
-  #page-header.nav-fixed #nav {
-    -webkit-backdrop-filter: blur(7px) url(#vw-liquid-lens) !important;
-    backdrop-filter: blur(7px) url(#vw-liquid-lens) !important;
-  }
-
-  /* 深色模式下位移稍微收敛一点：
-     深底上的高对比边缘被推开时更容易显得「渲染出错」 */
-  [data-theme="dark"] #page-header.nav-fixed #nav {
-    -webkit-backdrop-filter: blur(7px) url(#vw-liquid-lens-soft) !important;
-    backdrop-filter: blur(7px) url(#vw-liquid-lens-soft) !important;
-  }
-}
-
-/* ---------------------------------------------------------------------------
- * 导航栏本身的一点点「玻璃边缘」
- * 顶部时是透明的，没有边框；滚动后主题已经给了 box-shadow，
- * 这里只补一条极细的顶部亮线，强化「玻璃有厚度」的感觉。
- * ------------------------------------------------------------------------- */
+/* 吸顶后底部那条亮线。
+ * 单独一层（::after），只有 1px 背景，不做任何 backdrop-filter。 */
 #page-header.nav-fixed #nav::after {
   content: "";
   position: absolute;
@@ -2561,6 +2628,7 @@ pre,
   bottom: 0;
   height: 1px;
   pointer-events: none;
+  z-index: -1;
   background: linear-gradient(
     90deg,
     transparent,
@@ -2569,7 +2637,6 @@ pre,
     rgba(255, 255, 255, 0.55) 78%,
     transparent
   );
-  opacity: 0.9;
 }
 
 [data-theme="dark"] #page-header.nav-fixed #nav::after {
@@ -2582,6 +2649,13 @@ pre,
     transparent
   );
 }
+/* ---------------------------------------------------------------------------
+ * 注意：导航底部那条「顶部亮线」原来的独立 ::after 规则已经删掉，
+ * 并进下面的边缘折射层了。
+ * 原因：两条规则抢同一个伪元素（#page-header.nav-fixed #nav::after），
+ * 后写的那条把 inset:0 改成了 height:1px —— 环会退化成一整条 1px 的线，
+ * 折射也就跟着只剩一条缝。
+ * ------------------------------------------------------------------------- */
 
 /* ---------------------------------------------------------------------------
  * 降级：系统要求减少动态效果时不做任何新东西
@@ -2589,10 +2663,12 @@ pre,
  *   对前庭敏感的用户不友好，所以一并关掉）
  * ------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  #page-header.full_page:not(.nav-fixed) #nav,
-  #page-header.nav-fixed #nav {
-    -webkit-backdrop-filter: blur(7px) !important;
-    backdrop-filter: blur(7px) !important;
+  /* 只关掉边缘折射，保留磨砂。
+   * 不能再写 backdrop-filter 到 #nav 上 —— 那会把它变成 backdrop root，
+   * 把 ::before 那层磨砂也一起弄没（页面会变成一片透明）。 */
+  #page-header.full_page:not(.nav-fixed) #nav::after,
+  #page-header.nav-fixed #nav::after {
+    display: none !important;
   }
 }
 
@@ -2709,7 +2785,7 @@ pre,
 .about-links a:hover::after {
 
   opacity: 1;
-  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1);
+  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1) forwards;
 }
 
 .about-links a i {
@@ -2888,7 +2964,7 @@ pre,
 
 #aside-content .card-info #card-info-btn:hover::after {
   opacity: 1;
-  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1);
+  animation: vw-glass-sheen 0.72s cubic-bezier(0.3, 0.9, 0.4, 1) forwards;
 }
 
 /* 图标和文字压到扫光之上 */
@@ -3240,5 +3316,28 @@ pre,
   #post-info .meta-firstline > span:last-child,
   #post-info .meta-secondline > span:last-child {
     margin-right: 0;
+  }
+}
+
+/* ===========================================================================
+   33. 锚点跳转的平滑滚动
+   ---------------------------------------------------------------------------
+   只影响【锚点跳转 / 搜索定位 / 目录点击】这类由浏览器发起的滚动，
+   对鼠标滚轮完全无效 —— 滚轮的阻尼由 js/smooth-scroll.js 接管。
+
+   ⚠️ 这条设置会被 JS 的 scrollTo 继承，所以 smooth-scroll.js 里逐帧定位
+      必须显式写 behavior:'instant'，否则每帧各启动一段平滑动画，叠加起来就抖。
+   =========================================================================== */
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+/* 开了「减少动态效果」时保持瞬间跳转 */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
   }
 }

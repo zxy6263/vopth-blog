@@ -540,6 +540,12 @@ inject:
     - '<script src="/js/theme-transition.js" defer></script>'
     # 滚动入场 + 卡片跟随光斑。换页后挂 pjax:complete 重新扫描。
     - '<script src="/js/scroll-fx.js" defer></script>'
+    # 滚轮阻尼：往下、往上滑都带一点惯性收尾。
+    # 触摸设备、减少动态效果、Ctrl+滚轮、内层可滚动容器都会自动放行。
+    - '<script src="/js/smooth-scroll.js" defer></script>'
+    # 导航栏的边缘折射：用 canvas 按 SDF 生成位移图，写进 #vw-sdf-lens 那个滤镜。
+    # 思路来自 shuding/liquid-glass。必须在 SVG 之后加载（要能找到那些 id）。
+    - '<script src="/js/liquid-glass.js" defer></script>'
     # 文章页小增强：标题锚点复制链接 / 外链加 ↗ / 选中文字复制引用。
     - '<script src="/js/post-enhance.js" defer></script>'
     # 液态玻璃的折射滤镜（导航栏用）。
@@ -555,5 +561,18 @@ inject:
         <filter id="vw-liquid-lens-soft" x="-20%" y="-20%" width="140%" height="140%">
           <feTurbulence type="fractalNoise" baseFrequency="0.012 0.02" numOctaves="2" seed="7" result="noise"/>
           <feDisplacementMap in="SourceGraphic" in2="noise" scale="6" xChannelSelector="R" yChannelSelector="G"/>
+        </filter>
+        <!-- 边缘折射（SDF 位移图）
+             思路来自 shuding/liquid-glass：位移图不是噪声，而是
+             「圆角矩形的有向距离场」逐像素算出来的 —— 方向从边缘指向中心，
+             中间距离值大、位移自然为 0。所以不需要 mask 裁剪。
+
+             图由 js/liquid-glass.js 用 canvas 生成后写进 feImage 的 href，
+             这里只放好骨架和 id（两边的 id 必须对上）。 -->
+        <filter id="vw-sdf-lens" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="0" y="0" width="100" height="60">
+          <feImage id="vw-sdf-map" width="100" height="60"/>
+          <feDisplacementMap id="vw-sdf-disp" in="SourceGraphic" in2="vw-sdf-map"
+                             xChannelSelector="R" yChannelSelector="G" scale="10"/>
         </filter>
       </svg>
