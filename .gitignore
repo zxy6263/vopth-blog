@@ -30,6 +30,10 @@ Thumbs.db
 .dsh-project-memory/
 .project-notes/
 .wrangler-dev.log
+
+# 接手文档（写给下一个会话/接手者，含内部部署与安全说明，
+# 仓库是公开的，所以留在本地不提交）
+HANDOFF.md
 # ---- 本地测试产物（PJAX/播放器自测用，不进仓库）----
 _localserver.log
 _localserver.err
