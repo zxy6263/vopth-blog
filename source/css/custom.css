@@ -1361,19 +1361,150 @@
   position: relative;
 }
 
-/* 网易官方外链播放器（单曲模式 type=2）
-   高度跟 music-player.js 里的 CONFIG.frameHeight 对着改，两边要一致 ——
-   差一点就会露出下面多余的一条白边，或者把控制按钮裁掉。 */
-.vopth-music-frame {
-  display: block;
-  width: 330px;
-  height: 130px;
-  border: 0;
+/* ---------------------------------------------------------------------------
+ * 播放条（2026-12 从网易跨域 iframe 换成原生 <audio>）
+ *
+ *  换掉的原因：iframe 的播放控制在网易那层，我们点自己的按钮只能"打开面板"，
+ *  不能让它开始播 —— 中间还要再点一次 iframe 里的播放键。
+ *  现在 <audio> 是本域的，点一下就是一次真实手势，直接 play()。
+ *
+ *  布局：圆形播放键 + 进度条 + 时间，一行装下，宽度填满面板。
+ * ------------------------------------------------------------------------- */
+.vopth-music-player {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px 14px;
 }
 
-/* 还没点开时的提示（iframe 一创建就隐藏） */
+.vopth-music-play {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 50%;
+  cursor: pointer;
+  color: #2f4bc4;
+  background: rgba(255, 255, 255, 0.52);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 6px rgba(40, 52, 90, 0.12);
+  transition: transform 0.18s ease, background 0.2s ease;
+}
+
+.vopth-music-play:hover {
+  background: rgba(255, 255, 255, 0.76);
+  transform: scale(1.05);
+}
+
+.vopth-music-play:active {
+  transform: scale(0.94);
+}
+
+.vopth-music-play:focus-visible {
+  outline: 2px solid #4a6cf7;
+  outline-offset: 2px;
+}
+
+/* 进度条 + 时间上下排 */
+.vopth-music-mid {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vopth-music-prog {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(47, 75, 196, 0.18);
+  cursor: pointer;
+  outline: none;
+}
+
+/* Chromium / Safari */
+.vopth-music-prog::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #4a6cf7;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(40, 52, 90, 0.3);
+}
+
+/* Firefox */
+.vopth-music-prog::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #4a6cf7;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(40, 52, 90, 0.3);
+}
+
+.vopth-music-prog::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(47, 75, 196, 0.18);
+}
+
+.vopth-music-time {
+  margin-top: 5px;
+  font-size: 0.72rem;
+  line-height: 1;
+  color: var(--card-meta);
+  /* 等宽数字，否则 0:01 / 0:11 会让整行左右跳 */
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* 正在出声时，悬浮按钮给一点点视觉反馈 */
+.vopth-music-toggle.is-playing {
+  color: #4a6cf7;
+}
+
+/* 深色模式：按钮和进度条都要提亮，否则压在深底上看不见 */
+[data-theme="dark"] .vopth-music-play {
+  color: #a8bdff;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+[data-theme="dark"] .vopth-music-play:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+[data-theme="dark"] .vopth-music-prog {
+  background: rgba(168, 189, 255, 0.22);
+}
+
+[data-theme="dark"] .vopth-music-prog::-webkit-slider-thumb {
+  background: #6f8cff;
+  border-color: #1a1a1f;
+}
+
+[data-theme="dark"] .vopth-music-prog::-moz-range-thumb {
+  background: #6f8cff;
+  border-color: #1a1a1f;
+}
+
+/* 还没开始播 / 放不出来时的提示（一能播就隐藏） */
 .vopth-music-tip {
-  padding: 20px 18px;
+  padding: 18px 18px 20px;
   font-size: 0.86rem;
   line-height: 1.6;
   text-align: center;
@@ -1396,11 +1527,6 @@
     bottom: 54px;
     /* 别超出屏幕左右边 */
     width: min(330px, calc(100vw - 24px));
-  }
-
-  .vopth-music-frame {
-    width: 100%;
-    height: 130px;
   }
 
   /* 小屏上气泡别顶出右边界 */

@@ -1,33 +1,50 @@
 /* ===========================================================================
- *  悬浮音乐播放器（网易云官方外链 · 单曲随机模式）
+ *  悬浮音乐播放器（网易云外链音频 · 单曲随机模式）
  *
  *  它做什么
  *  --------
- *    左下角一个音符按钮 → 点开是一个紧凑的小播放器（330 × 130）
- *    每次打开【随机】从歌单里挑一首，所以每次进站听到的都不一样
+ *    左下角一个音符按钮 → 点开面板【并且立刻开始播放】
+ *    每次打开随机从歌单里挑一首，所以每次进站听到的都不一样
  *
- *  为什么用「官方外链 iframe」而不是自己拉音频
- *  ------------------------------------------
- *    ① 版权 —— 音频由网易自己提供，试听/下架/地区限制都由它处理，与本站无关
- *    ② 成本 —— iframe 内容从 music.163.com 直接加载，【不经过 Cloudflare】：
- *       零 Worker 请求、零带宽、不涉及 ToS
- *    ③ 稳定性 —— 自己解析的直链有时效和 IP 绑定，今天能放明天就 404
+ *  ⚠️ 2026-12 改版：iframe → 原生 <audio>
+ *  ---------------------------------------------------------------------------
+ *  改之前用的是 music.163.com/outchain/player 那个【跨域 iframe】，
+ *  表现是「点开面板只是打开了面板，还得再点 iframe 里的播放键才出声」。
  *
- *  ⚠️ 代价（必须知道）
- *    iframe 跟我们不同源，拿不到它的任何状态：读不到在播哪首、
- *    读不到进度、也控制不了播放/暂停。所以这是个"悬浮开关 + 官方播放器"，
- *    不是自定义播放器。
+ *  为什么跨域 iframe 做不��「点一下就让播放」：
+ *    播放控制在网易那层，我们拿不到它的 play()。
+ *    就算 src 里带 &auto=1，浏览器对跨域 iframe 的自动播放还有一道闸：
+ *    需要「用户对 iframe 本身」有交互，父页面的点击不算。
+ *    实测（CDP Media 域监听）：点开面板 6 秒内 0 个播放器事件。
+ *
+ *  现在改成自己创建 <audio>：
+ *    <audio src="https://music.163.com/song/media/outer/url?id=ID.mp3">
+ *  这个地址是【稳定入口】，每次请求都会 302 到一条新鲜的 CDN 地址，
+ *  浏览器自己跟着跳。所以我们不保存任何 CDN 直链，
+ *  也就没有「直链过期/绑 IP」的问题（那才是旧注释里担心的东西）。
+ *
+ *  实测通过（2026-12）：
+ *    curl 跟随重定向 → 200 / audio/mpeg / 5.2 MB
+ *    浏览器 <audio> → loadedmetadata，readyState 3，duration 326s，error 为空
+ *    ⚠️ 关键：不要设 crossOrigin。设了之后请求变成 CORS 请求，
+ *       而 CDN 不返回 Access-Control-Allow-Origin → 报 error code 4。
+ *       普通媒体加载（不带 crossOrigin）不受同源限制。
+ *
+ *  代价（改版后我们要自己负责的部分）
+ *    ① 播放状态、进度、切换、失败重试，全归我们管
+ *    ② 某首歌可能 302 到 403/404（版权变动），所以要能自动跳过
+ *    ③ 音频仍然直接从 163 CDN 到访客，【不经过 Cloudflare】
+ *       —— 这点和原来的 iframe 一样：零 Worker 请求、零带宽
  *
  *  数据从哪来
  *  ----------
  *    /music/playlist.json  —— 由 tools/fetch-music.js 生成，提交在仓库里。
- *    里面是歌单的【全部】歌曲 ID（336 个）。
+ *    里面是歌单的全部歌曲 ID（当前 408 个）。没有曲名 —— 所以面板标题固定，
+ *    不显示歌名（要显示就得再调接口，而网易那个接口不返回 CORS 头）。
  *
- *    ⚠️ 为什么不在浏览器里直接请求网易接口：
- *       网易那个接口不返回 CORS 头，浏览器跨域取不到。
+ *    ⚠️ 为什么不在浏览器里直接请求网易的歌单接口：不返回 CORS 头，跨域取不到。
  *    为什么不在构建时自动跑 fetch-music：
- *       Cloudflare 的构建机在海外，访问 music.163.com（国内）容易超时，
- *       让构建依赖外部网络 = 网易一抽风整个部署就挂。
+ *       构建机在海外，访问 music.163.com 容易超时 —— 构建不能依赖外部网络。
  *       所以是【本地手动跑一次，结果提交进仓库】，构建纯离线。
  *
  *  ⚠️ 为什么整块 DOM 挂在 <body> 直属下、不放进 #body-wrap
@@ -35,13 +52,14 @@
  *        ['head > title', '#config-diff', '#body-wrap',
  *         '#rightside-config-hide', '#rightside-config-show', '.js-pjax']
  *    #body-wrap 是【整个页面主体】。播放器只要不在这些容器里，
- *    PJAX 翻页时就不会被替换 → iframe 不重载 → 音乐跨页不断。
+ *    PJAX 翻页时就不会被替换 → <audio> 不重建 → 音乐跨页不断。
  *
- *  自动播放怎么实现（浏览器强制禁止带声音的自动播放）
- *    第一次访问 → 访客点一下悬浮按钮（真实用户手势）→ 这一刻才创建 iframe
- *    之后翻页 / 回访 → 从 localStorage 读到"他想听" → 自动展开
- *                 → 此时浏览器已放行，真的能出声
- *    所以"自动播放"是靠【记住访客的意愿】实现的，不是硬闯浏览器策略。
+ *  关于「自动播放」
+ *    浏览器禁止无交互的带声音自动播放。
+ *    第一次访问 → 访客点一下悬浮按钮（真实用户手势）→ 这一刻才 play()
+ *    之后回访 → 从 localStorage 读到"他想听" → 尝试自动开
+ *                此时因为该域名此前交互过，Chrome 一般会放行；
+ *                真被拦下就静默失败，点一下按钮照常能放。
  *
  *  ⚠️⚠️ 两个踩过的坑（别再犯）
  *
@@ -55,8 +73,7 @@
  *
  *    2) "点面板外面关闭"
  *       看着贴心，实则灾难：点导航链接就是点在容器外面 → 播放器被关掉
- *       → PJAX 翻页后自己收起来。加了白名单也不稳（主题里有 JS 驱动的导航）。
- *       所以干脆不做这一条。
+ *       → PJAX 翻页后自己收起来。所以干脆不做这一条。
  * ========================================================================= */
 
 (function () {
@@ -68,24 +85,11 @@
     // 歌单数据（tools/fetch-music.js 生成）
     dataUrl: '/music/playlist.json',
 
-    // 拿不到数据时的退路：用歌单模式（type=0），至少还有音乐
-    fallbackPlaylistId: '13567737910',
-
-    // 面板标题
+    // 面板标题（歌单里没有曲名，所以标题固定）
     title: '随机播放',
-
-    // 单曲播放器（type=2）的尺寸。
-    // 实测：iframe 高 130 + src 的 height=110 → 封面 + 歌名 + 进度条 +
-    // 上一首/播放/下一首/列表，一个都不少，而且很紧凑。
-    frameWidth: 330,
-    frameHeight: 130,
-    frameInnerHeight: 110,
 
     // 只在首页显示？false = 全站（配合 PJAX 音乐跨页不断）
     homeOnly: false,
-
-    // iframe 里带 auto=1
-    autoPlay: true,
 
     // 首次来访飘一个"点这里放音乐"的小气泡
     hint: true,
@@ -93,9 +97,16 @@
     // 尽量避免连着两次放同一首
     avoidRepeat: true,
 
+    // 单首失败时最多再试几首（有些歌会 302 到 403/404）
+    maxRetry: 4,
+
+    // 默认音量（0~1）
+    volume: 0.8,
+
     storageKey: 'vopth:music:on',
     hintKey: 'vopth:music:hint',
     lastKey: 'vopth:music:last',
+    volKey: 'vopth:music:vol',
 
     debug: false,
   };
@@ -118,11 +129,18 @@
   function shouldShow() {
     if (!CONFIG.homeOnly) return true;
     var p = window.location.pathname.replace(/index\.html$/, '');
-    return p === '' || p === '/';
+    return p === '/' || p === '';
   }
 
   function isAdmin() {
     return window.location.pathname.indexOf('/admin') === 0;
+  }
+
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    var m = Math.floor(sec / 60);
+    var s = Math.floor(sec % 60);
+    return m + ':' + (s < 10 ? '0' : '') + s;
   }
 
   /* ---------------------------------------------------------------- 图标 */
@@ -152,6 +170,14 @@
     '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
     '<path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" ' +
     'stroke-width="1.9" stroke-linecap="round"/></svg>';
+
+  var ICON_PLAY =
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">' +
+    '<path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>';
+
+  var ICON_PAUSE =
+    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">' +
+    '<path d="M8 5h3.2v14H8zM12.8 5H16v14h-3.2z" fill="currentColor"/></svg>';
 
   /* ------------------------------------------------------- 歌单数据 */
 
@@ -184,7 +210,6 @@
     return playlistPromise;
   }
 
-  /** 随机挑一首（尽量不和上首重复） */
   function pickRandomId(trackIds) {
     if (!trackIds || !trackIds.length) return null;
     if (trackIds.length === 1) return String(trackIds[0]);
@@ -203,22 +228,18 @@
     return fallback;
   }
 
-  function singleSongUrl(songId) {
-    return (
-      'https://music.163.com/outchain/player?type=2&id=' +
-      encodeURIComponent(songId) +
-      '&auto=' + (CONFIG.autoPlay ? '1' : '0') +
-      '&height=' + CONFIG.frameInnerHeight
-    );
-  }
-
-  function playlistUrl(playlistId) {
-    return (
-      'https://music.163.com/outchain/player?type=0&id=' +
-      encodeURIComponent(playlistId) +
-      '&auto=' + (CONFIG.autoPlay ? '1' : '0') +
-      '&height=430'
-    );
+  /**
+   * 单曲的音频地址。
+   *
+   * 这是网易云的【稳定外链入口】，不是 CDN 直链 ——
+   * 每次请求它都会 302 到一条新鲜的、带时效签名的 CDN 地址，
+   * 由浏览器自己跟随。所以这里存的是入口，永远不会「过期」。
+   *
+   * ⚠️ 千万别给 <audio> 设 crossOrigin：设了会变成 CORS 请求，
+   *    而 CDN 不返回 ACAO 头 → 直接 MEDIA_ERR_SRC_NOT_SUPPORTED（code 4）。
+   */
+  function songSrc(id) {
+    return 'https://music.163.com/song/media/outer/url?id=' + encodeURIComponent(id) + '.mp3';
   }
 
   /* ---------------------------------------------------------------- 构建 */
@@ -265,12 +286,46 @@
     head.appendChild(cap);
     head.appendChild(tools);
 
+    /* ---- 播放条 ---- */
     var body = document.createElement('div');
     body.className = 'vopth-music-body';
+
+    var player = document.createElement('div');
+    player.className = 'vopth-music-player';
+
+    var playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'vopth-music-play';
+    playBtn.setAttribute('aria-label', '播放');
+    playBtn.innerHTML = ICON_PLAY;
+
+    var mid = document.createElement('div');
+    mid.className = 'vopth-music-mid';
+
+    var prog = document.createElement('input');
+    prog.type = 'range';
+    prog.className = 'vopth-music-prog';
+    prog.min = '0';
+    prog.max = '1000';
+    prog.value = '0';
+    prog.step = '1';
+    prog.setAttribute('aria-label', '播放进度');
+
+    var timeEl = document.createElement('div');
+    timeEl.className = 'vopth-music-time';
+    timeEl.textContent = '0:00 / 0:00';
+
+    mid.appendChild(prog);
+    mid.appendChild(timeEl);
+
+    player.appendChild(playBtn);
+    player.appendChild(mid);
 
     var tip = document.createElement('div');
     tip.className = 'vopth-music-tip';
     tip.textContent = '正在挑一首歌…';
+
+    body.appendChild(player);
     body.appendChild(tip);
 
     panel.appendChild(head);
@@ -296,69 +351,165 @@
     root.appendChild(toggleBtn);
     root.appendChild(hintEl);
 
-    /* ---------------------------------------------------------- 行为 ---- */
+    /* ---------------------------------------------------------- 音频 ---- */
 
-    var iframe = null;
+    var audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    // ⚠️ 绝对不要设 audio.crossOrigin —— 见 songSrc() 上面的注释
+    audio.style.display = 'none';
+    root.appendChild(audio);
+
+    var vol = parseFloat(read(CONFIG.volKey));
+    audio.volume = isFinite(vol) && vol >= 0 && vol <= 1 ? vol : CONFIG.volume;
+
     var opened = false;
     var loading = false;
+    var retries = 0;
+    var seeking = false;
 
-    function setFrame(src, height) {
-      if (!iframe) {
-        iframe = document.createElement('iframe');
-        iframe.className = 'vopth-music-frame';
-        iframe.setAttribute('frameborder', 'no');
-        iframe.setAttribute('border', '0');
-        iframe.setAttribute('marginwidth', '0');
-        iframe.setAttribute('marginheight', '0');
-        iframe.setAttribute('scrolling', 'no');
-        // allow="autoplay" 把自动播放权限委托给 iframe
-        iframe.setAttribute('allow', 'autoplay; encrypted-media');
-        iframe.setAttribute('title', '音乐播放器');
-        iframe.width = String(CONFIG.frameWidth);
-        body.appendChild(iframe);
-      }
-      iframe.height = String(height);
-      iframe.src = src;                 // 换歌 = 换 src（会重载 iframe）
+    /* ---------------------------------------------------------- 行为 ---- */
+
+    function setPlayIcon(playing) {
+      playBtn.innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+      playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+      toggleBtn.classList.toggle('is-playing', playing);
+    }
+
+    function showTip(text) {
+      tip.textContent = text;
+      tip.style.display = '';
+    }
+
+    function hideTip() {
       tip.style.display = 'none';
     }
 
+    /** 载入并播放一首随机曲目 */
     function playRandom() {
       if (loading) return;
       loading = true;
-      tip.textContent = '正在挑一首歌…';
-      tip.style.display = '';
+      showTip('正在挑一首歌…');
 
       loadPlaylist()
         .then(function (json) {
           var id = pickRandomId(json.trackIds);
+          if (!id) throw new Error('没有可用曲目');
           log('随机到:', id, '/', json.trackIds.length);
-          setFrame(singleSongUrl(id), CONFIG.frameHeight);
+          retries = 0;
+          load(id);
         })
-        .catch(function () {
-          // 退路：退回歌单模式，至少还有音乐
-          tip.textContent = '歌单数据加载失败，已退回歌单模式';
-          setTimeout(function () {
-            setFrame(playlistUrl(CONFIG.fallbackPlaylistId), 430);
-          }, 1200);
-        })
-        .then(function () { loading = false; });
+        .catch(function (err) {
+          log('挑歌失败:', err && err.message);
+          showTip('歌单加载失败，再点一次试试');
+          loading = false;
+        });
     }
 
-    function dismissHint() {
-      if (hintEl.style.display !== 'none') {
-        hintEl.style.display = 'none';
-        store(CONFIG.hintKey, '1');
-      }
+    function load(id) {
+      audio.src = songSrc(id);
+      var p = audio.play();
+      // play() 返回 Promise；被自动播放策略拦下时会 reject，这里静默即可
+      if (p && p.catch) p.catch(function (e) { log('play 被拒:', e && e.name); });
+      loading = false;
     }
+
+    /** 切下一首（失败重试也走这里） */
+    function next() {
+      if (!playlistCache) { playRandom(); return; }
+      var id = pickRandomId(playlistCache.trackIds);
+      if (id) load(id);
+    }
+
+    /* ---- 音频事件 ---- */
+
+    audio.addEventListener('canplay', function () {
+      hideTip();
+      setPlayIcon(true);
+    });
+
+    audio.addEventListener('play', function () { setPlayIcon(true); });
+    audio.addEventListener('pause', function () { setPlayIcon(false); });
+
+    audio.addEventListener('error', function () {
+      // 有些歌会 302 到 403/404（版权变动/下架）。自动换一首，最多试几次。
+      if (retries < CONFIG.maxRetry) {
+        retries++;
+        log('这首放不了（code ' + (audio.error ? audio.error.code : '?') + '），换一首');
+        next();
+      } else {
+        showTip('这首歌放不了，点点「换一首」');
+        setPlayIcon(false);
+        loading = false;
+      }
+    });
+
+    audio.addEventListener('ended', function () {
+      retries = 0;
+      next();                       // 放完自动接下一首
+    });
+
+    audio.addEventListener('timeupdate', function () {
+      if (seeking) return;
+      var d = audio.duration || 0;
+      var c = audio.currentTime || 0;
+      prog.value = d > 0 ? String(Math.round((c / d) * 1000)) : '0';
+      timeEl.textContent = fmtTime(c) + ' / ' + fmtTime(d);
+    });
+
+    audio.addEventListener('loadedmetadata', function () {
+      prog.value = '0';
+      timeEl.textContent = '0:00 / ' + fmtTime(audio.duration);
+    });
+
+    /* ---- 控件 ---- */
+
+    playBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (audio.paused) {
+        if (!audio.src) { playRandom(); return; }
+        var p = audio.play();
+        if (p && p.catch) p.catch(function () {});
+      } else {
+        audio.pause();
+      }
+    }, false);
+
+    // 拖动进度条 = seek
+    prog.addEventListener('input', function () {
+      seeking = true;
+      var d = audio.duration || 0;
+      if (d > 0) {
+        var t = (Number(prog.value) / 1000) * d;
+        timeEl.textContent = fmtTime(t) + ' / ' + fmtTime(d);
+      }
+    });
+    prog.addEventListener('change', function () {
+      var d = audio.duration || 0;
+      if (d > 0) audio.currentTime = (Number(prog.value) / 1000) * d;
+      seeking = false;
+    });
+
+    /* ---- 开关面板 ---- */
 
     function openPanel(remember) {
       if (opened) return;
       opened = true;
-      if (!iframe) playRandom();        // 在用户手势里创建，自动播放才有机会
       root.setAttribute('data-state', 'open');
-      toggleBtn.classList.add('is-active');
       toggleBtn.setAttribute('aria-label', '收起音乐播放器');
       if (remember !== false) store(CONFIG.storageKey, '1');
+
+      // 关键：这一层是用户手势里同步调用的。
+      // 有 src 就续播，没 src 才去异步挑歌（挑完在 Promise 里 play，
+      // 此时粘性手势还在，Chrome 一般仍放行）。
+      if (audio.src) {
+        if (audio.paused) {
+          var p = audio.play();
+          if (p && p.catch) p.catch(function () {});
+        }
+      } else {
+        playRandom();
+      }
       log('opened');
     }
 
@@ -366,9 +517,9 @@
       if (!opened) return;
       opened = false;
       root.setAttribute('data-state', 'closed');
-      toggleBtn.classList.remove('is-active');
       toggleBtn.setAttribute('aria-label', '打开音乐播放器');
       if (remember !== false) store(CONFIG.storageKey, '0');
+      audio.pause();               // 收起来就停，避免"看不见还在响"
       log('closed');
     }
 
@@ -383,13 +534,12 @@
       closePanel(true);
     }, false);
 
-    // 换一首 —— 单曲模式下网易自己的上一首/下一首在单曲上下文里没用，
-    // 所以换歌由我们自己来：重新随机一个 ID，换掉 iframe 的 src。
+    // 换一首
     shuffleBtn.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
       if (!opened) openPanel(true);
-      else playRandom();
+      else { retries = 0; next(); }
     }, false);
 
     hintEl.addEventListener('click', function () {
@@ -401,15 +551,29 @@
       if (e.key === 'Escape' && opened) closePanel(true);
     }, false);
 
+    /* 记住音量（拖动进度条不涉及，这里只跟随系统音量变化的机会不多，
+       留给以后接音量控件用） */
+    audio.addEventListener('volumechange', function () {
+      store(CONFIG.volKey, String(audio.volume));
+    });
+
     /* 回访：上次开着就自动开。
-       这一步不在用户手势里，所以首次访问会被浏览器拦下自动播放；
-       但访客之前点过一次，浏览器认为这个域名"交互过"，这里就能真出声。 */
+       这一步不在用户手势里，所以首次访问会被浏览器拦下；
+       但访客之前点过一次，浏览器认为这个域名"交互过"，一般就能真出声。 */
     if (read(CONFIG.storageKey) === '1') {
       dismissHint();
       openPanel(false);
     }
 
     return root;
+  }
+
+  function dismissHint() {
+    var h = document.querySelector('.vopth-music-hint');
+    if (h && h.style.display !== 'none') {
+      h.style.display = 'none';
+      store(CONFIG.hintKey, '1');
+    }
   }
 
   /* ---------------------------------------------------------------- 挂载 */
