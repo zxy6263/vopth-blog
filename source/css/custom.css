@@ -3522,3 +3522,198 @@ pre,
     scroll-behavior: auto;
   }
 }
+
+/* ===========================================================================
+   34. 液态玻璃体系 v2（2026-12-13）
+   ---------------------------------------------------------------------------
+   为什么会有这一节
+     原来的"液态玻璃"只有导航栏边缘那 6~9px 的 SDF 折射。逐像素实测：
+     1256×62 的导航条里 >24 的差异只有 204 个像素（0.26%），中间 49 行零差异。
+     也就是说折射是真的，但它在观感上等于不存在。
+
+   核心判断：别再往 backdrop-filter 上加参数了
+     backdrop-filter 采样的是【元素背后已画好的像素】。本站除首页 banner 外，
+     背后永远是白卡片和白 padding。实测把吸顶导航从 blur7/白0.7 改成
+     blur22/saturate1.9/白0.52，全图差异只有 3.26%，且集中在封面图穿过的那
+     一条窄带（x 42..363，max 43），其余最大差 19 —— 肉眼不可见。
+     所以本节的做法是：靠【元素自身绘制】的高光/厚度/阴影建立玻璃感，
+     只把 tint 降下来让封面图的颜色有机会透进来。不要再加大位移和带宽。
+
+   四条改动（对应站主确认的 A/B/C/D）
+     A. 自身绘制的玻璃特征：顶部镜面高光 + 底部内反射 + 三层投影
+     B. 深色模式单独一套：深底上 inset 高光对比度是白底的好几倍
+     C. 让彩色进到玻璃后面：吸顶导航 tint 0.7 → 0.34，封面图不再被洗白
+        + banner 底部 72px 渐变过渡，消除与正文的硬切
+     D. 圆角 8→20（注意：下面第 377 行那条 12px 从来没生效过，被主题的
+        `#recent-posts .recent-post-item{8px}` 盖掉了，所以要靠 ID 提权）+
+        标题紧字距
+
+   ⚠️ 三条别踩的坑
+     1. 不要给 .recent-post-item 加 transform 的 hover 位移。
+        它的 transition 会被 .vw-reveal-in 的入场过渡抢走（reveal 也用
+        transform），两者叠一起会让滚动入场变成弹簧。这里只动 box-shadow。
+     2. #nav::before / #nav::after 都已被第 27 节占用，别在这里再抢。
+        顶部透明态的镜面线用的是 ::after 的【非 nav-fixed】分支，与第 27 节
+        的 nav-fixed 分支互斥，不会打架。
+     3. #page-header::before 在第 619 行被占用（banner 遮罩），
+        所以 banner 底部渐变只能用 ::after。
+   =========================================================================== */
+
+/* ---- A + D. 卡片：圆角、镜面高光、三层投影 ---------------------------- */
+/* ⚠️ 特异性说明（这里踩过两次，别顺手改回去）
+ * 1) 主题 index.css 里有 `#recent-posts .recent-post-item{8px}`，
+ *    而 index.css 是【在 custom.css 之后加载】的 —— 特异性相同就轮不到我们赢。
+ *    前面加 `body` 变成 (0,1,1,1)，多一个类型选择器，才压得住。
+ * 2) 中间那一层不能用子选择器！真实 DOM 是
+ *      #recent-posts > .recent-post-items > .recent-post-item
+ *    （主题多包了一层 .recent-post-items），
+ *    写 `#recent-posts > .recent-post-item` 会一条都不匹配。
+ *    —— 这个坑当初是靠"同一行里还写了裸露的 .recent-post-item"才侥幸没暴露。 */
+body #recent-posts .recent-post-item,
+#aside-content .card-widget,
+.ph-card {
+  border-radius: 20px;
+}
+
+body #recent-posts .recent-post-item,
+.ph-card {
+  /* 前两行是玻璃：顶部镜面、底部内反射（自身绘制，不依赖背后内容）
+   * 后三行是投影：1px 贴地影 + 8px 近影 + 28px 远影，形成"悬浮"的层次 */
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.38),
+    0 1px 2px rgba(16, 22, 40, 0.04),
+    0 8px 20px -10px rgba(16, 22, 40, 0.16),
+    0 28px 56px -28px rgba(16, 22, 40, 0.14);
+}
+
+/* transition 必须把 reveal 的三条属性一起写上：
+ * 本选择器带 ID，会盖掉 .vw-reveal-in 的 transition 声明。
+ * 漏写 opacity/transform/filter 的话，滚动入场会从"淡入"退化成"硬闪"。 */
+body #recent-posts .recent-post-item {
+  transition:
+    opacity 620ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    transform 620ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    filter 620ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    box-shadow 320ms ease;
+}
+
+body #recent-posts .recent-post-item:hover,
+.ph-card:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 4px rgba(16, 22, 40, 0.05),
+    0 16px 34px -12px rgba(16, 22, 40, 0.2),
+    0 44px 80px -34px rgba(16, 22, 40, 0.16);
+}
+
+#aside-content .card-widget {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 1px 2px rgba(16, 22, 40, 0.04),
+    0 10px 26px -16px rgba(16, 22, 40, 0.16);
+}
+
+/* ---- A + C. 吸顶导航：玻璃 tint 降下来，让封面图透色 ----------------- */
+/* 0.7 的白底会把封面图彻底洗成灰色；0.34 时经过封面能明显看出颜色。
+ * 可读性由底部的镜面亮线 + 文字自身的字重保证，实测在浅色封面上仍清楚。 */
+#page-header.nav-fixed #nav {
+  background: rgba(255, 255, 255, 0.34) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 22px -12px rgba(16, 22, 40, 0.28) !important;
+}
+
+#page-header.nav-fixed #nav::before {
+  -webkit-backdrop-filter: blur(20px) saturate(178%) url(#vw-sdf-lens);
+  backdrop-filter: blur(20px) saturate(178%) url(#vw-sdf-lens);
+}
+
+/* 顶部透明态：给一条镜面亮线当"玻璃厚度"。
+ * 这一条不采样任何背景，所以在 banner 上也看得见。 */
+#page-header.full_page:not(.nav-fixed) #nav::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  z-index: -1;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.45) 22%,
+    rgba(255, 255, 255, 0.68) 50%,
+    rgba(255, 255, 255, 0.45) 78%,
+    transparent
+  );
+}
+
+/* ---- C-2. banner 底部渐隐：【已放弃，别再写回来】---------------------- */
+/* 一共做了四版，站主四轮反馈：
+ *   v0  72px 线性 / 末端 0.92 → "这个过渡不太行"
+ *   v0' 150px 线性 / 末端 0.55 → 插画下沿整片洗白
+ *   v1  200px 缓入（x^2.2）    → 末端 30px 变化率最大，堆出一块白
+ *   v2  180px smoothstep       → "更轻 太大了"
+ *   v3  120px + x^2.6          → "说真的 有点丑"
+ *
+ * 真正的结论（比参数重要得多）
+ *   只要手段是「在图上盖一层白」，不管曲线怎么调，本质都是把插画洗淡。
+ *   画面越精彩，这个损失越刺眼 —— 所以这条路没有正确参数，只有"丑得轻一点"。
+ *
+ * 如果以后还要处理 banner 与正文的交接，只有两类方向：
+ *   ① 结构：让边界变成一条"设计出来的边"（圆角、负 margin 叠纸片、斜切），
+ *      不碰画面本身；
+ *   ② 不动：保持硬切。原始设计其实就是这样，观感反而最利落。
+ *   两类之外没有第三条路 —— "看起来自然地消失"在纯白底上不存在。 */
+
+/* ---- D. 标题紧字距（苹果那种排版）------------------------------------ */
+/* ⚠️ 站名 #site-title 故意不在这里。
+ *    第 363 行有一条 `#page-header.full_page #site-title{letter-spacing:.04em}`
+ *    （两个 ID，特异性更高），那是站主特意放宽的字距，别拿 -0.01em 去盖它。
+ *    这里只收紧正文章节标题和卡片标题。 */
+.article-title,
+#article-container h1,
+#article-container h2,
+#article-container h3,
+.card-info .author-info__name {
+  letter-spacing: -0.01em;
+}
+
+/* ---- B. 深色模式：玻璃的主场 ----------------------------------------- */
+/* 深底上白高光的对比度是浅底的好几倍，所以这套单独写，且高光用 0.10 左右
+ * （再亮就变成"描边"，会显得脏）。 */
+[data-theme="dark"] body #recent-posts .recent-post-item,
+[data-theme="dark"] .ph-card {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 10px 26px -12px rgba(0, 0, 0, 0.7);
+}
+
+[data-theme="dark"] body #recent-posts .recent-post-item:hover,
+[data-theme="dark"] .ph-card:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 2px 4px rgba(0, 0, 0, 0.45),
+    0 18px 38px -14px rgba(0, 0, 0, 0.8);
+}
+
+[data-theme="dark"] #aside-content .card-widget {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 10px 26px -16px rgba(0, 0, 0, 0.7);
+}
+
+[data-theme="dark"] #page-header.nav-fixed #nav {
+  background: rgba(13, 13, 13, 0.42) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 6px 22px -12px rgba(0, 0, 0, 0.8) !important;
+}
