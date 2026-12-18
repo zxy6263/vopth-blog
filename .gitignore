@@ -39,3 +39,4 @@ _localserver.log
 _localserver.err
 _shots/
 _shot.py
+.lighthouseci/

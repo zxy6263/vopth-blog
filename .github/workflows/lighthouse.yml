@@ -1,0 +1,88 @@
+# ============================================================================
+#  Lighthouse CI —— 每次 push 上线后给首页 / 关于页 / 一篇文章做性能体检
+# ============================================================================
+#
+#  为什么要有
+#    站点的视觉层很重（液态玻璃导航的 backdrop-filter + SVG 滤镜、视频
+#    banner、阻尼滚动、多个 IntersectionObserver）。以前改视觉靠截图 +
+#    像素差分验证「有没有坏」，这个 workflow 补上另一半：有没有变慢。
+#
+#  跑什么
+#    lighthouserc.json 里配的 3 个线上 URL，每个跑 3 次取中位数（默认手机
+#    4G + CPU 降速模拟）。断言第一阶段全部是 warn —— 只提示不红，先跑几轮
+#    拿到基线，再把 LCP / CLS / TBT 收紧成 error。
+#
+#  为什么先等部署
+#    push 之后 Cloudflare Workers Builds 还要构建一两分钟；不等的话测到的
+#    是旧站。build-info.json 里有完整 commit，等它等于 $GITHUB_SHA 再测。
+#    和 uptime.yml 里「部署有没有生效」的判断用的是同一个字段。
+#
+#  在哪看结果
+#    Actions 该次运行的 Artifacts → lighthouse-report（HTML 报告在里头）。
+#    不需要任何 secret。
+# ============================================================================
+
+name: lighthouse
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lighthouse
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 等 Cloudflare 部署到本次 commit
+        run: |
+          set -e
+          for i in $(seq 1 40); do
+            SHA=$(curl -fsS -H 'Cache-Control: no-cache' "https://vopth.xyz/build-info.json?t=$(date +%s)" | jq -r '.commit // empty' || true)
+            if [ "$SHA" = "$GITHUB_SHA" ]; then
+              echo "已上线：$SHA"
+              exit 0
+            fi
+            echo "[$i/40] 线上是 ${SHA:-未知}，等待 $GITHUB_SHA ..."
+            sleep 15
+          done
+          echo "::error::等了 10 分钟还没部署到 $GITHUB_SHA"
+          exit 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Run Lighthouse CI
+        env:
+          LHCI_BYPASS: ${{ secrets.LHCI_BYPASS }}
+        run: |
+          if [ -z "$LHCI_BYPASS" ]; then
+            echo "::error::缺少 GitHub Actions secret LHCI_BYPASS（入口验证的 bypass 令牌）"
+            exit 1
+          fi
+          # 站点入口开了 Cloudflare 托管质询（WAF 自定义规则），headless Chrome 的
+          # 页面导航也会被拦。这里把与 WAF 规则配套的豁免头临时注入配置，
+          # 不写进仓库里的 lighthouserc.json（仓库是公开的）。
+          jq --arg bypass "$LHCI_BYPASS" \
+            '.ci.collect.settings = ((.ci.collect.settings // {}) + {extraHeaders: {"x-vopth-bypass": $bypass}})' \
+            lighthouserc.json > "$RUNNER_TEMP/lighthouserc.ci.json"
+          npx --yes @lhci/cli@0.18.0 autorun --config="$RUNNER_TEMP/lighthouserc.ci.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: .lighthouseci
+          if-no-files-found: ignore
