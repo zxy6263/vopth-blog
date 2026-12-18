@@ -1,5 +1,5 @@
 /**
- * 滚动缓入（模糊）+ 卡片跟随光斑
+ * 滚动缓入（模糊）+ 卡片 3D 倾斜
  * ===========================================================================
  *
  *  ⚠️ 设计前提：这个脚本绝不能让页面内容不可见。
@@ -216,37 +216,171 @@
   }
 
   // ======================================================================
-  // 光斑
+  // 卡片 3D 倾斜
   // ======================================================================
-  var SPOTLIGHT_SELECTOR = ['.recent-post-item', '.card-widget', '.flink-list-item'].join(',');
-  var rafPending = false;
-  var lastEvent = null;
+  var TILT_SELECTOR = '.recent-post-item';
+  var MAX_TILT = 8;              // 最大倾斜角度（度）
+  var PERSPECTIVE = 900;         // 透视距离（px）
+  var TILT_RESET_MS = 260;       // 与 CSS .tilt-reset 的 transition 时长一致
+  var TILT_TAU = 70;             // 倾斜缓动时间常数（ms）：约 210ms 到位，避免入场上头
 
-  function applySpotlight() {
-    rafPending = false;
-    if (!lastEvent) return;
-    var el = lastEvent.el;
-    var r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    el.style.setProperty('--mx', (lastEvent.x - r.left) + 'px');
-    el.style.setProperty('--my', (lastEvent.y - r.top) + 'px');
-    lastEvent = null;
-  }
+  var canHoverTilt = !reduceMotion && window.matchMedia &&
+    window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-  function onPointerMove(e) {
-    var el = e.target && e.target.closest ? e.target.closest(SPOTLIGHT_SELECTOR) : null;
-    if (!el) return;
-    lastEvent = { el: el, x: e.clientX, y: e.clientY };
-    if (!rafPending) {
-      rafPending = true;
-      requestAnimationFrame(applySpotlight);
+  var tiltPointer = null;        // 最近指针位置 { x, y }
+  var tiltActive = null;         // 当前倾斜的卡片
+  var tiltRect = null;           // 倾斜前（未旋转）的卡片矩形，避免用旋转后的 bbox 自反馈
+  var tiltDirty = true;
+  var tiltRaf = 0;
+  var tiltLastTs = 0;
+  var tiltCur = { rx: 0, ry: 0 };
+  var tiltTarget = { rx: 0, ry: 0 };
+
+  function setupTiltCards() {
+    var cards = document.querySelectorAll(TILT_SELECTOR);
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      if (card.classList.contains('tilt-ready')) continue;
+      card.classList.add('tilt-ready');
     }
   }
 
-  function bindSpotlight() {
-    if (window.__vopthSpotlightBound) return;
-    window.__vopthSpotlightBound = true;
-    document.addEventListener('pointermove', onPointerMove, { passive: true });
+  // 读未旋转时的布局矩形：旋转后的 getBoundingClientRect 是外接框，
+  // 拿它当基准会让角度越算越偏，所以读前先摘掉 inline transform 再还原。
+  function measureTiltRect(card) {
+    var prev = card.style.transform;
+    if (prev) card.style.transform = '';
+    var r = card.getBoundingClientRect();
+    if (prev) card.style.transform = prev;
+    return r;
+  }
+
+  function resetTiltCard(card) {
+    if (!card) return;
+    card.style.transform = '';
+    card.classList.remove('tilt-active');
+    card.classList.add('tilt-reset');
+    clearTimeout(card._tiltResetTimer);
+    card._tiltResetTimer = setTimeout(function () {
+      card.classList.remove('tilt-reset');
+    }, TILT_RESET_MS + 40);
+  }
+
+  function setTiltCard(card) {
+    if (card === tiltActive) return;
+    var prev = tiltActive;
+    if (tiltRaf) { cancelAnimationFrame(tiltRaf); tiltRaf = 0; }
+    tiltActive = card || null;
+    tiltRect = null;
+    tiltDirty = true;
+    tiltLastTs = 0;
+    if (prev) resetTiltCard(prev);
+    if (tiltActive) {
+      // 进场从水平状态开始缓入
+      tiltCur.rx = 0;
+      tiltCur.ry = 0;
+    }
+  }
+
+  function updateTiltTarget(card, x, y) {
+    if (tiltDirty || !tiltRect) {
+      tiltRect = measureTiltRect(card);
+      tiltDirty = false;
+    }
+    var r = tiltRect;
+    if (!r || !r.width || !r.height) return;
+
+    var px = Math.min(1, Math.max(0, (x - r.left) / r.width));
+    var py = Math.min(1, Math.max(0, (y - r.top) / r.height));
+    // 反方向旋转：鼠标在哪一侧，哪一侧就朝观察者抬起来（“跟手”）
+    tiltTarget.rx = (py - 0.5) * 2 * MAX_TILT;
+    tiltTarget.ry = (0.5 - px) * 2 * MAX_TILT;
+  }
+
+  function renderTilt() {
+    if (!tiltActive) return;
+    var card = tiltActive;
+    clearTimeout(card._tiltResetTimer);
+    card.classList.remove('tilt-reset');
+    card.classList.add('tilt-active');
+    card.style.transform =
+      'perspective(' + PERSPECTIVE + 'px) rotateX(' + tiltCur.rx.toFixed(2) +
+      'deg) rotateY(' + tiltCur.ry.toFixed(2) + 'deg)';
+  }
+
+  function stepTilt(ts) {
+    tiltRaf = 0;
+    if (!tiltActive) return;
+    var dt = tiltLastTs ? Math.min(50, ts - tiltLastTs) : 16;
+    tiltLastTs = ts;
+    var kTilt = 1 - Math.exp(-dt / TILT_TAU);
+    tiltCur.rx += (tiltTarget.rx - tiltCur.rx) * kTilt;
+    tiltCur.ry += (tiltTarget.ry - tiltCur.ry) * kTilt;
+
+    var done =
+      Math.abs(tiltTarget.rx - tiltCur.rx) < 0.01 &&
+      Math.abs(tiltTarget.ry - tiltCur.ry) < 0.01;
+    if (done) {
+      tiltCur.rx = tiltTarget.rx;
+      tiltCur.ry = tiltTarget.ry;
+    }
+
+    renderTilt();
+    if (!done) tiltRaf = requestAnimationFrame(stepTilt);
+  }
+
+  function startTilt() {
+    if (!tiltRaf) {
+      tiltLastTs = 0;
+      tiltRaf = requestAnimationFrame(stepTilt);
+    }
+  }
+
+  function onTiltPointerMove(e) {
+    tiltPointer = { x: e.clientX, y: e.clientY };
+    var card = e.target && e.target.closest ? e.target.closest(TILT_SELECTOR) : null;
+    if (card && !card.classList.contains('tilt-ready')) setupTiltCards();
+    setTiltCard(card);
+    if (tiltActive) {
+      updateTiltTarget(tiltActive, e.clientX, e.clientY);
+      startTilt();
+    }
+  }
+
+  // 滚动时卡片会在静止的鼠标下方移动：重新找指针下的卡片并更新基准矩形
+  function onTiltScroll() {
+    if (!tiltPointer) return;
+    var under = document.elementFromPoint(tiltPointer.x, tiltPointer.y);
+    var card = under && under.closest ? under.closest(TILT_SELECTOR) : null;
+    setTiltCard(card);
+    if (tiltActive) {
+      tiltDirty = true;
+      updateTiltTarget(tiltActive, tiltPointer.x, tiltPointer.y);
+      startTilt();
+    }
+  }
+
+  function onTiltResize() {
+    if (!tiltActive || !tiltPointer) return;
+    tiltDirty = true;
+    updateTiltTarget(tiltActive, tiltPointer.x, tiltPointer.y);
+    startTilt();
+  }
+
+  function initTilt() {
+    if (!canHoverTilt) return;
+    if (tiltActive && !document.documentElement.contains(tiltActive)) {
+      if (tiltRaf) { cancelAnimationFrame(tiltRaf); tiltRaf = 0; }
+      tiltActive = null;
+      tiltRect = null;
+      tiltDirty = true;
+    }
+    setupTiltCards();
+    if (window.__vopthTiltBound) return;
+    window.__vopthTiltBound = true;
+    document.addEventListener('pointermove', onTiltPointerMove, { passive: true });
+    window.addEventListener('scroll', onTiltScroll, { passive: true });
+    window.addEventListener('resize', onTiltResize, { passive: true });
   }
 
   // ======================================================================
@@ -263,7 +397,7 @@
     } else {
       initObservers();
     }
-    bindSpotlight();
+    initTilt();
   }
 
   if (document.readyState === 'loading') {

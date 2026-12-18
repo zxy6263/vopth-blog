@@ -2257,7 +2257,7 @@ pre,
 
 
 /* ===========================================================================
-   23. 滚动入场 + 卡片跟随光斑
+   23. 滚动入场 + 卡片 3D 倾斜
    ---------------------------------------------------------------------------
    配套 source/js/scroll-fx.js。
 
@@ -2274,19 +2274,11 @@ pre,
      内联样式优先级最高，之后想改「哪些元素不参与动画」就得跟 JS 打架。
      用类的话，在这里加一条选择器就能排除掉某类元素。
 
-   跟随光斑
-   --------
-   卡片上的 --mx / --my 是鼠标相对卡片左上角的坐标，由 JS 写入。
-   光斑本身是一层 ::before 上的 radial-gradient，位置跟着变量走。
-
-   为什么要 pointer-events: none：
-     光斑是覆盖在卡片内容上的一层，不加这个的话卡片里的链接点不到。
-
-   为什么要 z-index 分层：
-     光斑在内容「下面」看起来才像材质，压在上面会糊住文字。
-     所以 ::before 用 z-index: 0，卡片内容需要 position: relative + z-index: 1。
-     但主题的卡片内容没有统一的包裹层，所以这里用 ::after 做一个
-     「只在本卡片内、压在背景之上、文字之下」的夹层 —— 具体做法见下面注释。
+   卡片 3D 倾斜
+   -----------
+   由 source/js/scroll-fx.js 把鼠标相对卡片的位置换算成
+   perspective + rotateX/rotateY；倾斜角度、透视距离与回正时长见 JS 顶部常量，
+   CSS 只负责视觉与降级。
    =========================================================================== */
 
 /* ---- 滚动缓入（模糊 + 上浮） ----
@@ -2332,60 +2324,46 @@ pre,
   filter: blur(2px);
 }
 
-/* ---- 卡片跟随光斑 ---- */
+/* ---- 卡片 3D 倾斜 ---- */
 .recent-post-item,
 .card-widget,
 .flink-list-item {
   position: relative;
-  /* 光斑要能被卡片圆角裁掉 */
   overflow: hidden;
 }
 
-/*
-  光斑画在 ::after 上，并且用 mask 让它只出现在「鼠标附近」。
-  为什么不用 ::before + z-index：
-    主题的卡片内容（.recent-post-info 之类）没有统一包裹层，
-    ::before 的 z-index 很难保证「在背景之上、文字之下」。
-    ::after + mix-blend-mode: soft-light 就没有这个层级问题 ——
-    它叠在最上面，但因为是柔光混合，只会让底色微微提亮，不会糊住文字。
-*/
-.recent-post-item::after,
-.card-widget::after,
-.flink-list-item::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;          /* 关键：不挡点击 */
-  border-radius: inherit;
-  opacity: 0;
-  transition: opacity 220ms ease;
-  background: radial-gradient(
-    220px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(74, 108, 247, 0.16),
-    rgba(74, 108, 247, 0.05) 40%,
-    transparent 70%
-  );
-  mix-blend-mode: soft-light;
-  z-index: 2;
+.recent-post-item.tilt-ready {
+  transform-style: preserve-3d;
 }
 
-.recent-post-item:hover::after,
-.card-widget:hover::after,
-.flink-list-item:hover::after {
-  opacity: 1;
+.recent-post-item.tilt-active {
+  will-change: transform;
+  z-index: 3;
+  /* 用 !important 压过后面第 34 节 body #recent-posts 的 hover 阴影 */
+  box-shadow:
+    0 24px 52px rgba(38, 55, 110, 0.20),
+    0 4px 14px rgba(38, 55, 110, 0.08) !important;
 }
 
-/* 深色模式下柔光混合会偏暗，改用普通混合 + 更低的透明度 */
-[data-theme="dark"] .recent-post-item::after,
-[data-theme="dark"] .card-widget::after,
-[data-theme="dark"] .flink-list-item::after {
-  mix-blend-mode: screen;
-  background: radial-gradient(
-    260px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(90, 130, 255, 0.13),
-    rgba(90, 130, 255, 0.04) 45%,
-    transparent 72%
-  );
+/* 鼠标在卡片上移动时不要过渡 transform，否则会拖慢跟随；
+   同时覆盖第 34 节给卡片写的 620ms 入场过渡（只保留阴影过渡） */
+body #recent-posts .recent-post-item.tilt-active {
+  transition: box-shadow 260ms ease !important;
+}
+
+/* 鼠标离开后 260ms 回正，JS 在 300ms 后移除这个类，恢复入场过渡 */
+body #recent-posts .recent-post-item.tilt-reset {
+  will-change: transform;
+  transition:
+    transform 260ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    box-shadow 260ms ease !important;
+}
+
+
+[data-theme="dark"] body #recent-posts .recent-post-item.tilt-active {
+  box-shadow:
+    0 24px 52px rgba(0, 0, 0, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.25) !important;
 }
 
 /* ---- 降级 ---- */
@@ -2402,19 +2380,8 @@ pre,
     transition: none;
   }
 
-  .recent-post-item::after,
-  .card-widget::after,
-  .flink-list-item::after {
-    display: none;
-  }
-}
-
-/* 触屏设备没有 hover，光斑永远不出现，直接不渲染那层 */
-@media (hover: none) {
-  .recent-post-item::after,
-  .card-widget::after,
-  .flink-list-item::after {
-    display: none;
+  body #recent-posts .recent-post-item.tilt-active {
+    transform: none !important;
   }
 }
 
@@ -3869,4 +3836,211 @@ body #recent-posts .recent-post-item:hover,
   background: #5b7bff !important;
   color: #fff !important;
   border-color: transparent;
+}
+
+/* ===========================================================================
+   37. 渐变流光：卡片描边 + 正文分隔线（2026-12-18）
+   ---------------------------------------------------------------------------
+   卡片描边
+     ::after 铺满卡片，用 padding + mask-composite: exclude 只留 1.5px 的环，
+     所以不会盖住内容，也不会改变卡片原有圆角/阴影/3D 倾斜。
+     两层背景：底层常驻淡蓝紫渐变描边，上层是一个彩色高光带
+     从左往右缓慢滑过；动的是 background-position，不改 transform，
+     避免和第 23 节的 3D 倾斜抢 transform。
+     没动 #page / #post：它们是整页容器，面积太大，描边会显得像边框贴纸。
+
+   分隔线
+     把文章正文的 <hr> 改成 2px 圆角细线，同样是「常驻淡渐变 + 一道
+     蓝紫青高光带从左向右流过」。.custom-hr 自带剪刀图标，这里一并
+     隐藏，避免图标压在新线条上。
+   =========================================================================== */
+
+.recent-post-item,
+.ph-card,
+.card-widget {
+  position: relative;
+}
+
+.recent-post-item::after,
+.ph-card::after,
+.card-widget::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.86;
+  background-image:
+    linear-gradient(
+      115deg,
+      transparent 42%,
+      rgba(74, 108, 247, 0.35) 46%,
+      rgba(84, 160, 255, 0.92) 49%,
+      rgba(167, 135, 255, 0.96) 50.5%,
+      rgba(94, 200, 255, 0.85) 52%,
+      rgba(74, 108, 247, 0.25) 55%,
+      transparent 59%
+    ),
+    linear-gradient(
+      120deg,
+      rgba(74, 108, 247, 0.3),
+      rgba(157, 132, 255, 0.26) 50%,
+      rgba(91, 177, 255, 0.32)
+    );
+  background-size: 220% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: vw-card-border-flow 7.2s linear infinite;
+  transition: opacity 240ms ease;
+}
+
+/* 错开各卡片的流光相位，避免整页同一时刻一起亮 */
+.recent-post-items > :nth-child(3n + 1)::after {
+  animation-delay: -2.4s;
+}
+
+.recent-post-items > :nth-child(3n + 2)::after {
+  animation-delay: -4.8s;
+}
+
+.card-widget::after {
+  animation-delay: -1.8s;
+}
+
+.recent-post-item:hover::after,
+.ph-card:hover::after,
+.card-widget:hover::after {
+  opacity: 1;
+}
+
+@keyframes vw-card-border-flow {
+  from {
+    background-position: 100% 0, 0 0;
+  }
+  to {
+    background-position: 0% 0, 0 0;
+  }
+}
+
+/* ---- 正文分隔线：常驻淡渐变 + 一道左→右流过的蓝紫青高光 ---- */
+#article-container hr {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 2px;
+  margin: 2.2em auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 40%,
+      rgba(74, 108, 247, 0.38) 46%,
+      rgba(84, 160, 255, 0.95) 49%,
+      rgba(167, 135, 255, 1) 50.5%,
+      rgba(94, 200, 255, 0.9) 52%,
+      rgba(74, 108, 247, 0.28) 55%,
+      transparent 60%
+    ),
+    linear-gradient(
+      90deg,
+      transparent,
+      rgba(74, 108, 247, 0.2) 18%,
+      rgba(153, 135, 255, 0.17) 50%,
+      rgba(91, 177, 255, 0.2) 82%,
+      transparent
+    );
+  background-size: 220% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  animation: vw-divider-flow 6.4s linear infinite;
+}
+
+#article-container hr.custom-hr {
+  width: 100%;
+  margin: 2.2em auto;
+  border: 0;
+}
+
+#article-container hr.custom-hr::before {
+  display: none;
+}
+
+@keyframes vw-divider-flow {
+  from {
+    background-position: 100% 0, 0 0;
+  }
+  to {
+    background-position: 0% 0, 0 0;
+  }
+}
+
+/* ---- 深色模式：常驻描边要提亮，否则深底上会消失 ---- */
+[data-theme="dark"] .recent-post-item::after,
+[data-theme="dark"] .ph-card::after,
+[data-theme="dark"] .card-widget::after {
+  opacity: 0.96;
+  background-image:
+    linear-gradient(
+      115deg,
+      transparent 42%,
+      rgba(105, 145, 255, 0.5) 46%,
+      rgba(126, 184, 255, 0.98) 49%,
+      rgba(191, 164, 255, 1) 50.5%,
+      rgba(122, 216, 255, 0.94) 52%,
+      rgba(105, 145, 255, 0.4) 55%,
+      transparent 59%
+    ),
+    linear-gradient(
+      120deg,
+      rgba(111, 145, 255, 0.48),
+      rgba(177, 148, 255, 0.42) 50%,
+      rgba(116, 190, 255, 0.46)
+    );
+}
+
+[data-theme="dark"] #article-container hr {
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 40%,
+      rgba(105, 145, 255, 0.5) 46%,
+      rgba(126, 184, 255, 0.98) 49%,
+      rgba(191, 164, 255, 1) 50.5%,
+      rgba(122, 216, 255, 0.94) 52%,
+      rgba(105, 145, 255, 0.4) 55%,
+      transparent 60%
+    ),
+    linear-gradient(
+      90deg,
+      transparent,
+      rgba(111, 145, 255, 0.34) 18%,
+      rgba(177, 148, 255, 0.3) 50%,
+      rgba(116, 190, 255, 0.34) 82%,
+      transparent
+    );
+}
+
+/* ---- 降级：减少动态效果时只留静态渐变 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .recent-post-item::after,
+  .ph-card::after,
+  .card-widget::after,
+  #article-container hr {
+    animation: none;
+    background-position: 50% 0, 0 0;
+  }
 }
