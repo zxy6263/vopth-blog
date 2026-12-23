@@ -535,6 +535,8 @@ inject:
     # 侧边栏天气卡片。数据源 ipwho.is（定位）+ open-meteo（天气/空气），都免 key。
     # 对齐参考站点 tangyuxian.com 的效果，但自己渲染，配色跟主题走。
     - '<script src="/js/weather-card.js" defer></script>'
+    # 侧边栏迷你终端卡片。纯本地循环打字，不请求接口；挂在公告 / 天气卡后面。
+    - '<script src="/js/terminal-card.js" defer></script>'
     # 深色模式切换的圆形扩散过渡（View Transitions API）。
     # 不支持该 API 或开了「减少动态效果」时自动放行，主题照常瞬间切换。
     - '<script src="/js/theme-transition.js" defer></script>'

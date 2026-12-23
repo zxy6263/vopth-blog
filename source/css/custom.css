@@ -4044,3 +4044,306 @@ body #recent-posts .recent-post-item:hover,
     background-position: 50% 0, 0 0;
   }
 }
+
+/* ===========================================================================
+   38. 侧边栏迷你终端卡片（2026-12-19）
+   ---------------------------------------------------------------------------
+   由 source/js/terminal-card.js 动态插入到侧栏公告 / 天气卡片之后。
+   外壳复用 .card-widget，会自动继承主题卡片底色、圆角和第 37 节的
+   渐变流光描边；这里的终端窗口颜色通过 CSS 变量跟随亮色 / 深色主题。
+   =========================================================================== */
+
+#aside-content .card-widget.vw-term-card {
+  /* 亮色模式：浅色玻璃终端 */
+  --vt-win-bg: linear-gradient(180deg, #fbfcff 0%, #eef3ff 100%);
+  --vt-win-border: rgba(104, 128, 196, 0.20);
+  --vt-win-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 10px 24px -18px rgba(45, 67, 130, 0.24);
+  --vt-bar-bg: rgba(255, 255, 255, 0.70);
+  --vt-bar-border: rgba(108, 128, 190, 0.13);
+  --vt-title: #68759b;
+  --vt-status-border: rgba(46, 160, 110, 0.20);
+  --vt-status-bg: rgba(70, 185, 130, 0.10);
+  --vt-status-text: #2a8b60;
+  --vt-status-dot: #46bd83;
+  --vt-status-ring: rgba(70, 189, 131, 0.14);
+  --vt-screen-bg:
+    radial-gradient(260px 140px at 82% 0%, rgba(131, 116, 255, 0.10), transparent 72%),
+    radial-gradient(200px 120px at 0% 100%, rgba(76, 168, 255, 0.09), transparent 74%);
+  --vt-text: #3f4b6d;
+  --vt-cmd: #2565c7;
+  --vt-prompt: #8e99b8;
+  --vt-out: #4a587c;
+  --vt-hl: #1c2745;
+  --vt-acc: #3567d6;
+  --vt-dim: #8b96b3;
+  --vt-pink: #8d59c9;
+  --vt-caret: #3f83ea;
+  --vt-caret-glow: rgba(63, 131, 234, 0.32);
+  --vt-scan: rgba(68, 92, 150, 0.045);
+  --vt-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.30), transparent 18%, transparent 80%, rgba(86, 108, 166, 0.05));
+  --vt-foot: #8490ad;
+  --vt-foot-accent: #4f7bd8;
+
+  padding: 13px 14px 12px;
+}
+
+html[data-theme="dark"] #aside-content .card-widget.vw-term-card {
+  /* 深色模式：深色终端 */
+  --vt-win-bg: linear-gradient(180deg, #101629 0%, #0b101d 100%);
+  --vt-win-border: rgba(146, 168, 255, 0.16);
+  --vt-win-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 10px 24px -18px rgba(17, 27, 60, 0.55);
+  --vt-bar-bg: rgba(255, 255, 255, 0.045);
+  --vt-bar-border: rgba(158, 176, 255, 0.10);
+  --vt-title: rgba(207, 218, 255, 0.66);
+  --vt-status-border: rgba(94, 215, 153, 0.16);
+  --vt-status-bg: rgba(68, 185, 127, 0.12);
+  --vt-status-text: #9fe7c0;
+  --vt-status-dot: #62dfa0;
+  --vt-status-ring: rgba(98, 223, 160, 0.12);
+  --vt-screen-bg:
+    radial-gradient(260px 140px at 82% 0%, rgba(105, 92, 255, 0.18), transparent 72%),
+    radial-gradient(200px 120px at 0% 100%, rgba(55, 172, 255, 0.10), transparent 74%);
+  --vt-text: #cbd7ff;
+  --vt-cmd: #7edcff;
+  --vt-prompt: #8a94c9;
+  --vt-out: #b9c6ee;
+  --vt-hl: #f4f7ff;
+  --vt-acc: #92b7ff;
+  --vt-dim: #7f8cba;
+  --vt-pink: #e8b6ff;
+  --vt-caret: #76d6ff;
+  --vt-caret-glow: rgba(104, 208, 255, 0.55);
+  --vt-scan: rgba(255, 255, 255, 0.022);
+  --vt-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 18%, transparent 80%, rgba(0, 0, 0, 0.18));
+  --vt-foot: rgba(145, 158, 203, 0.56);
+  --vt-foot-accent: rgba(126, 197, 255, 0.68);
+}
+
+.vw-term-window {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: 13px;
+  border: 1px solid var(--vt-win-border);
+  background: var(--vt-win-bg);
+  box-shadow: var(--vt-win-shadow);
+}
+
+/* ---- 顶栏 ---- */
+.vw-term-bar {
+  height: 32px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--vt-bar-bg);
+  border-bottom: 1px solid var(--vt-bar-border);
+  user-select: none;
+}
+
+.vw-term-dots {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 5px;
+}
+
+.vw-term-dots i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.vw-term-dots i:nth-child(1) { background: #ff6b7a; }
+.vw-term-dots i:nth-child(2) { background: #ffc65a; }
+.vw-term-dots i:nth-child(3) { background: #5ddb92; }
+
+.vw-term-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.01em;
+  color: var(--vt-title);
+}
+
+.vw-term-status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--vt-status-border);
+  background: var(--vt-status-bg);
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 9px;
+  line-height: 1.3;
+  color: var(--vt-status-text);
+}
+
+.vw-term-status::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--vt-status-dot);
+  box-shadow: 0 0 0 3px var(--vt-status-ring);
+  animation: vw-term-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes vw-term-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+/* ---- 屏幕 ---- */
+.vw-term-screen {
+  position: relative;
+  height: 178px;
+  padding: 13px 13px 10px;
+  overflow: hidden;
+  background: var(--vt-screen-bg);
+  color: var(--vt-text);
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 10.8px;
+  line-height: 1.7;
+}
+
+.vw-term-screen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--vt-scan) 0,
+    var(--vt-scan) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+  opacity: 0.62;
+}
+
+.vw-term-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--vt-sheen);
+}
+
+.vw-term-lines {
+  position: relative;
+  z-index: 1;
+  transition: opacity 0.32s ease;
+}
+
+.vw-term-lines.is-fading {
+  opacity: 0;
+}
+
+.vw-term-block {
+  margin: 0 0 4px;
+}
+
+.vw-term-cmd {
+  color: var(--vt-cmd);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.vw-term-prompt {
+  margin-right: 6px;
+  color: var(--vt-prompt);
+  user-select: none;
+}
+
+.vw-term-out {
+  padding-left: 13px;
+  color: var(--vt-out);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  transform: translateY(3px);
+  animation: vw-term-out 0.28s ease forwards;
+}
+
+.vw-term-out .hl { color: var(--vt-hl); }
+.vw-term-out .acc { color: var(--vt-acc); }
+.vw-term-out .dim { color: var(--vt-dim); }
+.vw-term-out .pink { color: var(--vt-pink); }
+
+@keyframes vw-term-out {
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.vw-term-caret {
+  display: inline-block;
+  width: 6px;
+  height: 12px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--vt-caret);
+  box-shadow: 0 0 8px var(--vt-caret-glow);
+  animation: vw-term-blink 1s steps(1, end) infinite;
+}
+
+@keyframes vw-term-blink {
+  0%, 45% { opacity: 1; }
+  46%, 100% { opacity: 0; }
+}
+
+/* ---- 底部状态条 ---- */
+.vw-term-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 11px 9px;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 9px;
+  color: var(--vt-foot);
+}
+
+.vw-term-foot span:last-child {
+  color: var(--vt-foot-accent);
+}
+
+/* ---- 静态 / 降级 ---- */
+.vw-term-card.is-static .vw-term-out {
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+.vw-term-card.is-static .vw-term-caret {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vw-term-status::before,
+  .vw-term-caret {
+    animation: none;
+  }
+
+  .vw-term-out {
+    opacity: 1;
+    transform: none;
+    animation: none;
+  }
+
+  .vw-term-lines {
+    transition: none;
+  }
+}
